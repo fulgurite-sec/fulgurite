@@ -23,7 +23,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
-repository = "https://github.com/Naved124/fulgurite"
+repository = "https://github.com/fulgurite-sec/fulgurite"
 
 [workspace.dependencies]
 fg-core = { path = "crates/fg-core" }

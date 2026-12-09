@@ -105,7 +105,7 @@ settled.
 On an Ubuntu 24.04 server (`c7i.8xlarge`, 32 vCPU and 64 GB, 100 GB disk was the plan):
 
 ```sh
-git clone https://github.com/Naved124/fulgurite && cd fulgurite
+git clone https://github.com/fulgurite-sec/fulgurite && cd fulgurite
 tools/measure/setup-ubuntu.sh && . ~/.cargo/env
 tools/measure/corpus.sh ~/corpus                         # builds and true lists
 cargo run --release -p xtask -- measure ~/corpus         # ~/corpus/results.md
