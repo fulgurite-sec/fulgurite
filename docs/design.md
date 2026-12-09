@@ -181,8 +181,11 @@ scales with compute instead of years.
 
 ### 1.5 Benchmark scoreboard ("better" is measured, not claimed)
 
-Every release runs **the same public corpus** (§21.4) through IDA, Binary Ninja, Ghidra and
-Fulgurite, using each tool's headless mode where licences allow.
+Every release runs **the same public corpus** (§21.4) through Binary Ninja, Ghidra, angr, rizin
+and Fulgurite, using each tool's headless mode where licences allow. IDA is not benchmarked:
+Hex-Rays' EULA (§2.1(5)) does not allow a competitor to use IDA, or anyone to use it for
+benchmarking or for publishing data on its performance. "Incumbent" below means the tools
+measured.
 
 | Metric | How measured | Release gate |
 |---|---|---|
@@ -1568,8 +1571,9 @@ DWARF/PDB from the unstripped builds is the answer key. Metrics:
   kernel's ELF loader + `ld.so` (in a disposable VM, inspecting `/proc/<pid>/maps`) and by the
   Windows loader (in a VM, via the debug API). Fulgurite's computed memory map must match; every
   mismatch is a loader bug or a documented anomaly.
-- **Competitive benchmark:** the §1.5 scoreboard runs on every release against IDA, Binary
-  Ninja and Ghidra headless (where licences allow); results and the corpus are published.
+- **Competitive benchmark:** the §1.5 scoreboard runs on every release against Binary Ninja,
+  Ghidra, angr and rizin (headless where licences allow); results and the corpus are
+  published. IDA is not measured (§1.5).
 
 ### 21.8 Corpus and continuous tuning program
 

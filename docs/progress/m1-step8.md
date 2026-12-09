@@ -5,8 +5,9 @@ measurement server is next. Builds on [step 7](m1-step7.md).
 
 The M1 exit criterion (design §23) is function-boundary recall ≥ 95% on a stripped
 `-O2` gcc/clang corpus against symbol ground truth. This step builds that corpus and
-much more around it, and scores Fulgurite, IDA Free and Binary Ninja Free on it, so
-each tool's numbers are measured the same way against the same truth (design §1.5).
+much more around it, and scores Fulgurite and Binary Ninja Free on it, so each tool's
+numbers are measured the same way against the same truth (design §1.5). Ghidra, angr
+and rizin are to be added.
 
 ## The corpus
 
@@ -70,10 +71,10 @@ build):
 
 - runs Fulgurite (`Session::functions`) on every stripped binary, in parallel, and writes
   its list next to the binary (`.fulg.txt`);
-- reads IDA's list from `<binary>.ida.txt` and Binary Ninja's from `<binary>.bn.txt`
-  where they exist (one function per line, entry address first);
-- leaves out of every list entries outside executable segments (IDA's import stubs in
-  `extern`) and in PLT sections;
+- reads Binary Ninja's list from `<binary>.bn.txt` where it exists (one function per
+  line, entry address first);
+- leaves out of every list entries outside executable segments (import entries some
+  tools list) and in PLT sections;
 - counts a function when its entry address is a true entry.
 
 It writes `OUT/results.md` and `OUT/results.csv` (one row per binary and tool):
@@ -81,26 +82,16 @@ It writes `OUT/results.md` and `OUT/results.csv` (one row per binary and tool):
 - recall and precision per config, for the M1 gate (`gcc-O2` and `clang-O2`) and
   overall;
 - Fulgurite against each other tool, on the binaries that tool has a list for. "Of
-  IDA's" there is the share of the true functions IDA found that Fulgurite found too;
+  binja's" there is the share of the true functions Binary Ninja found that Fulgurite
+  found too;
 - the 25 binaries where Fulgurite misses most, with the first names missed.
 
-## IDA Free
+## IDA
 
-IDA Free 9.4 SP1 (build 9.4.260915) has no batch mode (`-A` says "This version of IDA
-does not support the batch mode"), no `-S` scripts and no IDAPython. It has no ARM
-decoders either. `tools/measure/ida-export.sh OUT/bin` drives the GUI instead:
-
-- each IDA runs on its own invisible X screen (Xvfb), `JOBS` at once;
-- xdotool presses Enter at the load dialog (default options: PIE files load at image
-  base 0, as the true lists have them);
-- it then types `fulg_export.idc`'s code, on one line, into IDA's IDC command line.
-  File > Script file opens a dialog that Xvfb draws black, so that route is not used;
-- the code waits for auto-analysis, writes `<binary>.ida.txt` and closes IDA;
-- AArch64 binaries are skipped;
-- a binary that has not finished after `TIMEOUT` seconds is killed, listed in
-  `ida-export-failed.txt`, and screenshotted.
-
-Checked on the user's machine: two test binaries, 126 functions each, 9 s each.
+IDA is not measured. Hex-Rays' EULA (§2.1(5)) does not allow a competitor to use IDA,
+or anyone to use it for benchmarking or for publishing data on its performance. The
+IDA Free export written for this step (`ida-export.sh`, `fulg_export.idc`) was removed
+after a check on two test binaries; no IDA result was published.
 
 ## Binary Ninja Free
 
@@ -117,8 +108,6 @@ On an Ubuntu 24.04 server (`c7i.8xlarge`, 32 vCPU and 64 GB, 100 GB disk was the
 git clone https://github.com/Naved124/fulgurite && cd fulgurite
 tools/measure/setup-ubuntu.sh && . ~/.cargo/env
 tools/measure/corpus.sh ~/corpus                         # builds and true lists
-# install IDA Free (its .run file) and copy ~/.idapro/ida.hexlic from a licensed machine
-JOBS=32 tools/measure/ida-export.sh ~/corpus/bin         # IDA's lists
 cargo run --release -p xtask -- measure ~/corpus         # ~/corpus/results.md
 ```
 
@@ -153,5 +142,5 @@ What it shows before the full run:
   same.
 - 32-bit PE, Go and AArch64 are weaker too; why is not looked into yet.
 
-These numbers are not the measurement; the full corpus run, with IDA's lists, replaces
-them.
+These numbers are not the measurement; the full corpus run, with the other tools'
+lists, replaces them.
