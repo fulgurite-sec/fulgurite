@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Logo (2026-12-10)
+
+- `docs/assets/`: the Fulgurite logo (three broken rings), the logo mark alone, the
+  wordmark for dark and light backgrounds, the bot's avatar and the repository's
+  social preview, as SVG with PNG exports. The README shows the wordmark at the top.
+  The wordmark's letters are JetBrains Mono Bold (SIL Open Font License 1.1), turned
+  into outlines.
+
 ### Pull request bot (2026-12-09)
 
 - `.github/workflows/bot.yml`: a pull request opened by a repository admin gets squash

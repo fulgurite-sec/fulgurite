@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+    <img src="docs/assets/wordmark-light.svg" width="360" alt="Fulgurite">
+  </picture>
+</p>
+
 # Fulgurite
 
 **A disassembler and decompiler whose guesses are visible, explainable and reversible.**
