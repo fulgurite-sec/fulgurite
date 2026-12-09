@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Pull request bot (2026-12-09)
+
+- `.github/workflows/bot.yml`: a pull request opened by a repository admin gets squash
+  auto-merge, so GitHub merges it once the required checks pass (drafts wait until
+  they are marked ready). `/merge` as the first line of a comment, from an admin or
+  maintainer, does the same for any pull request. It acts as the project's GitHub App,
+  so the merge runs CI on `main`; it checks out and runs no code from pull requests.
+
 ### Removed: IDA from the measurement (2026-12-09)
 
 - IDA is no longer part of the function-recovery measurement or the release benchmark.

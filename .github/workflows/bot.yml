@@ -1,0 +1,119 @@
+# SPDX-FileCopyrightText: 2026 MD Naved Raja Khan
+# SPDX-License-Identifier: Apache-2.0
+
+# The project's pull request bot. It runs no code from pull requests and
+# checks out nothing: it only calls the GitHub API with gh.
+#
+#   - A pull request opened by an admin of the repository gets squash
+#     auto-merge: GitHub merges it once the required checks pass. Drafts are
+#     left alone until they are marked ready.
+#   - "/merge" on a pull request, from an admin or maintainer, does the same.
+#     The command is the whole first line of a comment, nothing else, so text
+#     that only mentions it does nothing.
+#
+# It acts as the project's GitHub App (secrets BOT_CLIENT_ID and
+# BOT_PRIVATE_KEY), not with the workflow token: GitHub starts no workflows
+# from what the workflow token does, so a merge made with it would not run CI
+# on main. GitHub signs the squash commit with its own key either way.
+#
+# pull_request_target runs with the repository's secrets even for pull
+# requests from forks. That is safe only because nothing here checks out or
+# runs the pull request's code; keep it that way. Untrusted text (the comment)
+# reaches the shell through the environment, never pasted into the script.
+name: bot
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+
+# The workflow token is not used; the App's installation token is.
+permissions: {}
+
+concurrency:
+  group: bot-${{ github.event.pull_request.number || github.event.issue.number }}
+
+jobs:
+  auto-merge-own:
+    name: auto-merge an admin's pull request
+    if: github.event_name == 'pull_request_target' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      AUTHOR: ${{ github.event.pull_request.user.login }}
+    steps:
+      - name: Act as the project's GitHub App
+        id: app
+        # v3.4.0, pinned by commit so a moved tag cannot change what runs
+        # with the App's key.
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Turn on auto-merge
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          role=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .role_name 2>/dev/null || echo none)
+          if [ "$role" != admin ]; then
+            echo "author $AUTHOR has role $role: not an admin, left for review"
+            exit 0
+          fi
+          gh pr merge "$PR" --repo "$REPO" --auto --squash
+          echo "auto-merge on for #$PR: it lands once the required checks pass"
+
+  merge-command:
+    name: /merge
+    if: >-
+      github.event_name == 'issue_comment'
+      && github.event.issue.pull_request
+      && github.event.comment.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.issue.number }}
+      COMMENTER: ${{ github.event.comment.user.login }}
+      COMMENT_ID: ${{ github.event.comment.id }}
+      BODY: ${{ github.event.comment.body }}
+    steps:
+      - name: Is it the command?
+        id: cmd
+        run: |
+          set -euo pipefail
+          first=$(printf '%s\n' "$BODY" | head -n1 | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+          if [ "$first" = /merge ]; then echo "run=yes" >> "$GITHUB_OUTPUT"; fi
+      - name: Act as the project's GitHub App
+        if: steps.cmd.outputs.run == 'yes'
+        id: app
+        # v3.4.0, pinned by commit (see above).
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Merge once green
+        if: steps.cmd.outputs.run == 'yes'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          react() { gh api -X POST "repos/$REPO/issues/comments/$COMMENT_ID/reactions" -f content="$1" >/dev/null || true; }
+          role=$(gh api "repos/$REPO/collaborators/$COMMENTER/permission" --jq .role_name 2>/dev/null || echo none)
+          case "$role" in
+            admin | maintain) ;;
+            *)
+              react -1
+              gh pr comment "$PR" --repo "$REPO" --body "\`/merge\` is for maintainers. @$COMMENTER, your role here is $role."
+              exit 0
+              ;;
+          esac
+          gh pr merge "$PR" --repo "$REPO" --auto --squash
+          react rocket
