@@ -2,17 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `cargo xtask measure CORPUS`: function-boundary precision and recall of
-//! Fulgurite, IDA and Binary Ninja against the corpus's true function lists
+//! Fulgurite and Binary Ninja against the corpus's true function lists
 //! (M1 step 8; `tools/measure/corpus.sh` builds the corpus).
 //!
 //! For each `truth/<config>/<name>.txt` the stripped binary is
-//! `bin/<config>/<name>`. Fulgurite is run on it here; IDA's and Binary
-//! Ninja's functions are read from `<binary>.ida.txt` and `<binary>.bn.txt`
-//! next to it, when they exist. Every list has one function per line, its
+//! `bin/<config>/<name>`. Fulgurite is run on it here; Binary Ninja's
+//! functions are read from `<binary>.bn.txt` next to it, when it exists. Every list has one function per line, its
 //! entry address first (`0x...`); lines starting with `#` are comments.
 //!
 //! A function counts when its entry address is a true entry. Entries outside
-//! executable segments (IDA's import stubs) and in PLT sections (no symbol
+//! executable segments (import entries some tools list) and in PLT sections (no symbol
 //! names them, so they are not in the true list) are left out of every list.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,11 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 /// The tools compared, with the file suffix of their exported lists.
-const TOOLS: &[(&str, Option<&str>)] = &[
-    ("fulgurite", None),
-    ("ida", Some(".ida.txt")),
-    ("binja", Some(".bn.txt")),
-];
+const TOOLS: &[(&str, Option<&str>)] = &[("fulgurite", None), ("binja", Some(".bn.txt"))];
 
 /// The configs of the M1 exit criterion: stripped `-O2` gcc and clang builds
 /// for x86-64 (design document section 23).

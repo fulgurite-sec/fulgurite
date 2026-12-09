@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Removed: IDA from the measurement (2026-12-09)
+
+- IDA is no longer part of the function-recovery measurement or the release benchmark.
+  Hex-Rays' EULA (§2.1(5)) does not allow a competitor to use IDA, or anyone to use it
+  for benchmarking or for publishing data on its performance. No IDA result was
+  published.
+- Removed `tools/measure/ida-export.sh` and `fulg_export.idc`, IDA from
+  `cargo xtask measure`, and the Xvfb, xdotool and Qt packages from
+  `tools/measure/setup-ubuntu.sh`.
+- Design §1.5 and §21.7: the benchmark is against Binary Ninja, Ghidra, angr and rizin.
+
 ### Licence: Apache-2.0 (2026-11-25)
 
 - Fulgurite is now licensed under the Apache License, Version 2.0 (`LICENSE`), with a
