@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Benchmark: function recovery against four other tools (2026-12-10)
+
+- `docs/benchmark/v0.1.0/` records the full run: Fulgurite, Binary Ninja Free 6.0, Ghidra
+  12.2, angr 10.0.8 and rizin 0.9.1 on 4,154 stripped binaries in 36 configurations,
+  under the same rules (1800 s per binary, default settings, failures count). It holds
+  the scorer's report, every binary's counts, the corpus manifest, timings, failures and
+  how to run it again; the tools' function lists were not kept.
+- On gcc and clang `-O2` Fulgurite finds 99.96% of functions at 99.99% precision, the
+  highest recall of the five; over all binaries, 98.17% at 99.09%, the highest precision.
+  It is behind other tools without unwind tables (66–72% recall), on Go (89–91%), on
+  32-bit Windows (76% precision) and on overall recall (angr, 98.52%).
+- M1 step 8 is done: its exit criterion, recall ≥ 95% on stripped `-O2`, is met.
+- `cargo xtask measure`: a binary that cannot be read now gives one result per tool, as
+  every other binary does, instead of three.
+
 ### Measurement: fixes from the first run on Ubuntu (2026-12-10)
 
 - `tools/measure/setup-ubuntu.sh` installs `m4` and `bison`: groff's configure needs

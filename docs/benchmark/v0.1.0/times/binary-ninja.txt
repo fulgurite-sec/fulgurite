@@ -1,0 +1,5 @@
+setup 92 s (exit 0)
+corpus verified: 13216 files, 4154 binaries
+bn 18175 s (exit 0)
+bn-retry 495 s (exit 0)
+bn: 4154 lists, 0 tool failures

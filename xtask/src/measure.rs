@@ -263,7 +263,11 @@ fn run_tools(b: &Binary) -> Vec<Option<Found>> {
                 error: Some(e.to_string()),
                 ..Found::default()
             };
-            return vec![Some(fulgurite), None, None];
+            // One entry per tool, like every other binary's: Fulgurite's error,
+            // and no list for the others.
+            return std::iter::once(Some(fulgurite))
+                .chain(std::iter::repeat_with(|| None).take(TOOLS.len() - 1))
+                .collect();
         }
     };
     let session = fg_service::Session::from_bytes(&b.path, bytes, &Default::default());
