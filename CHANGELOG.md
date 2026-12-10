@@ -9,6 +9,15 @@
   `>>>>>>> `). The whole tree is checked, not only the lines the pull request adds.
   PR #11 merged `CHANGELOG.md` with markers in it; #12 removed them.
 
+### Bot: merge as soon as the checks pass (2026-12-10)
+
+- A new bot job runs when the `ci` or `hygiene` workflow finishes on a pull request.
+  If auto-merge is on and every check `main` requires has passed on that commit,
+  `tools/ci/merge-on-green.sh` merges it at once, pinned to that commit. GitHub's own
+  auto-merge stays on too; it can lag or not fire (PR #13 sat green until `/merge`).
+  The job reads with the workflow token, merges as the project's GitHub App, and runs
+  the script from `main`, never from the pull request.
+
 ### CI: no build for documentation-only changes (2026-12-10)
 
 - `tools/ci/changes.sh`, run by a new `what changed` job in `ci.yml`: the build and

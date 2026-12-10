@@ -10,15 +10,21 @@
 #   - "/merge" on a pull request, from an admin or maintainer, does the same.
 #     The command is the whole first line of a comment, nothing else, so text
 #     that only mentions it does nothing.
+#   - When the ci or hygiene workflow finishes on a pull request with
+#     auto-merge on, tools/ci/merge-on-green.sh merges it at once if every
+#     required check has passed on that commit. GitHub's auto-merge does the
+#     same but can lag or not fire (PR #13 sat green until "/merge").
 #
 # It acts as the project's GitHub App (secrets BOT_CLIENT_ID and
 # BOT_PRIVATE_KEY), not with the workflow token: GitHub starts no workflows
 # from what the workflow token does, so a merge made with it would not run CI
 # on main. GitHub signs the squash commit with its own key either way.
 #
-# pull_request_target runs with the repository's secrets even for pull
-# requests from forks. That is safe only because nothing here checks out or
-# runs the pull request's code; keep it that way. Untrusted text (the comment)
+# pull_request_target and workflow_run run with the repository's secrets even
+# for pull requests from forks, and with this file as it is on main. That is
+# safe only because nothing here runs the pull request's code: the merge job
+# checks out main's copy of its script, never the pull request's; keep it that
+# way. Untrusted text (the comment)
 # reaches the shell through the environment, never pasted into the script.
 name: bot
 
@@ -27,12 +33,15 @@ on:
     types: [opened, reopened, ready_for_review]
   issue_comment:
     types: [created]
+  workflow_run:
+    workflows: [ci, hygiene]
+    types: [completed]
 
 # The workflow token is not used; the App's installation token is.
 permissions: {}
 
 concurrency:
-  group: bot-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: bot-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha }}
 
 jobs:
   auto-merge-own:
@@ -117,3 +126,42 @@ jobs:
           esac
           gh pr merge "$PR" --repo "$REPO" --auto --squash
           react rocket
+
+  merge-on-green:
+    name: merge once the required checks pass
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Reading checks, pull requests and rules uses the workflow token; only the
+    # merge uses the App's.
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    steps:
+      - name: The script, from main
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: tools/ci/merge-on-green.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Act as the project's GitHub App
+        id: app
+        # v3.4.0, pinned by commit (see above).
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Merge if green
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          READ_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: bash tools/ci/merge-on-green.sh
