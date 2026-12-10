@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-<<<<<<< Updated upstream
 ### CI: no build for documentation-only changes (2026-12-10)
 
 - `tools/ci/changes.sh`, run by a new `what changed` job in `ci.yml`: the build and
@@ -13,7 +12,7 @@
   skipped this way counts as passed for the required checks.
 - Both Rust jobs cache the build (`Swatinem/rust-cache`, pinned to a commit), saved
   only from `main`.
-=======
+
 ### Binary Ninja Free export (2026-12-10)
 
 - `tools/measure/bn-export.sh`: writes Binary Ninja Free's function list for every ELF
@@ -23,7 +22,6 @@
   `cargo xtask measure` already reads the resulting `<binary>.bn.txt` files.
 - `tools/measure/setup-ubuntu.sh` installs Xvfb, xdotool and Qt's X libraries. Binary
   Ninja Free itself is downloaded by hand.
->>>>>>> Stashed changes
 
 ### Release gate per release (2026-12-10)
 
