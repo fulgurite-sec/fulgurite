@@ -202,6 +202,20 @@ measured.
 **Rule:** a release does not ship if any metric falls below the best incumbent on the v1 scope
 (x86-64 + ARM64, ELF + PE, unobfuscated gcc/clang/MSVC/Go/rustc output at `-O0`…`-O3`).
 
+**Per-release scope.** Until v1, a release is gated only on the metrics for what it
+claims, on the configs it declares; a metric for something the release does not do yet
+(types before M3, for example) has no gate. Each release declares its claims and its
+corpus in its benchmark report. Every tool's result is published for every declared
+config, including configs where Fulgurite is not the best; those are listed in the
+report and the release notes as known gaps, each with the milestone meant to close it.
+The confidence-calibration gate (§21.5) applies from the first release that ships a
+calibrated fact kind.
+
+**v0.1.0** claims loading, disassembly, function recovery and cross-references. Its gated
+metric is function-boundary precision and recall on the x86-64 ELF corpus of
+`tools/measure/corpus.sh`. AArch64 and PE are checked against `readelf`, `objdump` and
+`llvm-mc` but not benchmarked against other tools in v0.1.0.
+
 ### 1.6 Limits no design can beat
 
 - **Undecidability** (code vs data, indirect targets) bounds every tool equally; Fulgurite can only be more honest about it.
@@ -1573,7 +1587,8 @@ DWARF/PDB from the unstripped builds is the answer key. Metrics:
   mismatch is a loader bug or a documented anomaly.
 - **Competitive benchmark:** the §1.5 scoreboard runs on every release against Binary Ninja,
   Ghidra, angr and rizin (headless where licences allow); results and the corpus are
-  published. IDA is not measured (§1.5).
+  published. IDA is not measured (§1.5). Which metrics gate a given release follows the
+  per-release scope rule in §1.5.
 
 ### 21.8 Corpus and continuous tuning program
 

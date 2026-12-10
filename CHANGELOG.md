@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Release gate per release (2026-12-10)
+
+- Design §1.5 and §21.7: until v1, a release is gated only on the metrics for what it
+  claims, on the configs it declares. Every tool's result is still published for every
+  declared config, and configs where Fulgurite is not the best are listed as known gaps.
+- v0.1.0 claims loading, disassembly, function recovery and cross-references; its gated
+  metric is function-boundary precision and recall on the x86-64 ELF corpus.
+
 ### Logo (2026-12-10)
 
 - `docs/assets/`: the Fulgurite logo (three broken rings), the logo mark alone, the
