@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Ghidra export (2026-12-10)
+
+- `tools/measure/ghidra-export.sh`: writes Ghidra's function list for every ELF and PE
+  file given, by running `analyzeHeadless` with Ghidra's default analysis in a
+  throwaway project. `tools/measure/ghidra/ExportFunctions.java` writes the functions
+  (imports left out) and `tools/measure/ghidra-list.py` subtracts Ghidra's load offset.
+  `cargo xtask measure` reads the resulting `<binary>.ghidra.txt` files.
+- Ghidra runs with an empty home and no debuginfod sources: otherwise its DWARF
+  analysis fetches a stripped binary's debug file by build ID and lists every function
+  from it. A binary where Ghidra still loads an external debug file gets no list.
+- A tool's own failure on a binary (analysis timed out, the tool crashed) now counts as
+  a miss: both exporters write a list holding only `# failed: REASON`, and
+  `cargo xtask measure` counts that binary with nothing found and lists the reason under
+  the tool's errors. Before, a binary without a list was left out of the tool's totals,
+  which made a tool that failed look better.
+- `tools/measure/setup-ubuntu.sh` installs Java 25 and the official Ghidra 12.2
+  release, checked against its SHA-256.
+
 ### CI: no merge-conflict markers (2026-12-10)
 
 - The `hygiene` check (`tools/ci/hygiene.sh`) fails a pull request when any file at
