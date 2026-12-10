@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Release workflow (2026-12-10)
+
+- `.github/workflows/release.yml` runs on `v*.*.*` tags. It checks that the tag matches
+  the workspace version and that CHANGELOG.md has the version's section, then builds
+  `fulg` for x86-64 and AArch64 Linux (static, musl), Apple silicon and Intel macOS, and
+  x86-64 Windows, each on its own runner, and runs `fulg --version` on every one.
+- Each archive holds `fulg`, LICENSE, NOTICE and README.md. The release gets
+  `SHA256SUMS`, a keyless cosign signature bundle (`.sigstore.json`) for every archive
+  and for `SHA256SUMS`, and a GitHub build-provenance attestation for every archive.
+  The notes are the CHANGELOG section plus how to verify a download. A tag with a
+  suffix (`v0.1.0-rc.1`) makes a pre-release.
+- Every action is pinned to a commit, and cosign (v3.1.6) to its SHA-256.
+- Not signed for the operating systems: the macOS binaries aren't notarized and the
+  Windows binary has no Authenticode signature, so Gatekeeper and SmartScreen warn on
+  first run.
+
 ### Benchmark: function recovery against four other tools (2026-12-10)
 
 - `docs/benchmark/v0.1.0/` records the full run: Fulgurite, Binary Ninja Free 6.0, Ghidra
