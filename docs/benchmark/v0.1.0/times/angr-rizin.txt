@@ -1,0 +1,8 @@
+setup 111 s (exit 0)
+corpus verified: 13216 files, 4154 binaries
+angr 2412 s (exit 0)
+angr-retry 9 s (exit 0)
+angr: 4154 lists, 2 tool failures
+rizin 1234 s (exit 0)
+rizin-retry 9 s (exit 0)
+rizin: 4154 lists, 0 tool failures

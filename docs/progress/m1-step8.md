@@ -1,7 +1,9 @@
 # M1 step 8: measuring function recovery
 
-Status: **in progress** (2026-10-29). The tools are ready; the full run on the
-measurement server is next. Builds on [step 7](m1-step7.md).
+Status: **done** (2026-12-10). The full run is recorded in
+[docs/benchmark/v0.1.0](../benchmark/v0.1.0/README.md): on the stripped gcc and clang
+`-O2` binaries Fulgurite finds 99.96% of functions at 99.99% precision, so the M1 exit
+criterion below (≥ 95%) is met. Builds on [step 7](m1-step7.md).
 
 The M1 exit criterion (design §23) is function-boundary recall ≥ 95% on a stripped
 `-O2` gcc/clang corpus against symbol ground truth. This step builds that corpus and
