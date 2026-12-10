@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### DOI (2026-12-11)
+
+- 0.1.0 is archived on Zenodo. `CITATION.cff` and the README give the concept DOI
+  (10.5281/zenodo.25066194, all versions) and the 0.1.0 DOI (10.5281/zenodo.25066195);
+  the README has a DOI badge.
+
 ## 0.1.0 (2026-12-10)
 
 The first release: `fulg`, a command-line tool that loads ELF and PE files, disassembles

@@ -7,6 +7,8 @@
 
 # Fulgurite
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25066194.svg)](https://doi.org/10.5281/zenodo.25066194)
+
 **A disassembler and decompiler whose guesses are visible, explainable and reversible.**
 
 *fulgurite* (n.): natural glass formed when lightning strikes sand, recording the exact path of the strike. *Lightning, frozen in glass.*
@@ -167,3 +169,6 @@ Every source file names its licence in an SPDX header.
 
 If you use or refer to Fulgurite, please cite it as described in
 [`CITATION.cff`](CITATION.cff) (GitHub's "Cite this repository" button reads it).
+Every release is archived on Zenodo: [10.5281/zenodo.25066194](https://doi.org/10.5281/zenodo.25066194)
+names all versions and always resolves to the latest;
+[10.5281/zenodo.25066195](https://doi.org/10.5281/zenodo.25066195) is 0.1.0 exactly.

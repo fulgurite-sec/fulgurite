@@ -4,6 +4,14 @@ title: "Fulgurite: a disassembler whose guesses are visible, explainable and rev
 type: software
 version: "0.1.0"
 date-released: 2026-12-10
+doi: "10.5281/zenodo.25066194"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25066194"
+    description: "All versions of Fulgurite (concept DOI)"
+  - type: doi
+    value: "10.5281/zenodo.25066195"
+    description: "Fulgurite 0.1.0"
 authors:
   - given-names: "MD Naved Raja"
     family-names: "Khan"
