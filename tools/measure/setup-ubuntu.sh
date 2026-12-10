@@ -13,13 +13,22 @@
 #   tools/measure/setup-ubuntu.sh
 set -eu
 
+# Ubuntu's needrestart restarts services after every apt-get install, and with no
+# terminal to ask it does so without asking. A measurement run started as a
+# service (systemd-run) would be killed halfway through, losing the exports in
+# progress. List what needs restarting instead, before the first install.
+if [ -d /etc/needrestart ]; then
+    sudo mkdir -p /etc/needrestart/conf.d
+    echo "\$nrconf{restart} = 'l';" | sudo tee /etc/needrestart/conf.d/fulgurite.conf >/dev/null
+fi
+
 sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
     build-essential gcc-multilib g++-multilib clang lld llvm \
     libc6-dev-arm64-cross libgcc-13-dev-arm64-cross libstdc++-13-dev-arm64-cross \
     binutils-aarch64-linux-gnu \
     mingw-w64 golang-go \
-    curl git unzip xz-utils perl pkg-config \
+    curl git unzip xz-utils perl pkg-config m4 bison \
     xvfb xdotool imagemagick python3 \
     libgl1 libegl1 libfontconfig1 libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 \
     libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 \
