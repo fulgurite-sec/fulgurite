@@ -95,10 +95,33 @@ after a check on two test binaries; no IDA result was published.
 
 ## Binary Ninja Free
 
-Binary Ninja Free has no API and no headless mode, so its lists are made by hand on a
-subset of the x86 binaries. The scorer reads `<binary>.bn.txt` in the same format
-(entry address first). How to get the function list out of the Free GUI is still to be
-settled.
+Binary Ninja Free has no API, no scripting and no headless mode. `tools/measure/bn-export.sh`
+runs its GUI with nobody at the keyboard, several at once, each on its own invisible X
+screen (Xvfb), and xdotool does what a person would:
+
+1. Start on the "Welcome to Binary Ninja Free" notice. Each run has its own settings
+   directory, with only the first-run theme picker marked as seen; Binary Ninja's
+   default analysis settings are used, with crash reporting off.
+2. Wait until analysis is finished: the process has used no CPU for `IDLE` (10) seconds.
+3. Command palette (Ctrl+P): "Disassembly", then "Export - Linear View" to a file.
+4. `tools/measure/bn-linear.py` reads the function headers out of that file (the only
+   lines with four spaces after the address) and writes `<binary>.bn.txt`, entry
+   address first.
+
+Binary Ninja loads a position-independent ELF at 0x400000. The exporter takes the
+offset from the section addresses in the export and in the file (`llvm-objdump -h`),
+requires every section to agree, subtracts it, and notes it in the list's first lines.
+Imported functions have no header in the export, so they are not listed; the scorer
+leaves them out anyway.
+
+Checked on Arch with Binary Ninja Free 6.0.10905: `/usr/bin/true` (PIE, 94 functions,
+the same set as Binary Ninja's Symbols list without imports), `git` (5 MB PIE, 5397
+functions, 375 s), a static gcc build and a MinGW PE file (addresses match their symbol
+tables). Expect 1 to 6 minutes per binary.
+
+```sh
+tools/measure/bn-export.sh ~/corpus/bin     # JOBS=8 TIMEOUT=1800 IDLE=10
+```
 
 ## Running it
 
