@@ -1,7 +1,9 @@
 cff-version: 1.2.0
 message: "If you use or refer to this software, please cite it as below."
-title: "Fulgurite: a disassembler and decompiler whose guesses are visible, explainable and reversible"
+title: "Fulgurite: a disassembler whose guesses are visible, explainable and reversible"
 type: software
+version: "0.1.0"
+date-released: 2026-12-10
 authors:
   - given-names: "MD Naved Raja"
     family-names: "Khan"
@@ -10,7 +12,7 @@ repository-code: "https://github.com/fulgurite-sec/fulgurite"
 url: "https://navedkhan.dev/"
 abstract: >-
   A reverse-engineering tool for x86-64 and AArch64 ELF and PE binaries that
-  attaches a calibrated confidence and its evidence to every claim it makes,
+  attaches a confidence and its evidence to every claim it makes,
   can explain any result, and lets the user reject an inference so it stays
   rejected. It includes hardened ELF and PE loaders, an x86 decoder, an
   AArch64 decoder generated from Arm's machine-readable specification, a fact
@@ -20,7 +22,6 @@ abstract: >-
 keywords:
   - reverse engineering
   - disassembler
-  - decompiler
   - binary analysis
   - function recovery
   - elf

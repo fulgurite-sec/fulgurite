@@ -1,0 +1,34 @@
+{
+  "upload_type": "software",
+  "title": "Fulgurite: a disassembler whose guesses are visible, explainable and reversible",
+  "creators": [
+    {
+      "name": "Khan, MD Naved Raja",
+      "orcid": "0009-0004-0426-2822"
+    }
+  ],
+  "description": "<p>A reverse-engineering tool for x86-64 and AArch64 ELF and PE binaries that attaches a confidence and its evidence to every claim it makes. This release, the command-line tool <code>fulg</code>, loads ELF and PE files, disassembles x86, x86-64 and AArch64 code, and recovers functions and cross-references, each with a confidence and evidence.</p><p>Its loaders and decoders are checked against readelf, objdump, llvm-readobj and llvm-mc. Its function recovery is measured against Binary Ninja, Ghidra, angr and rizin on 4,154 stripped ELF and PE binaries (x86-64, 32-bit x86 and AArch64; built with gcc, clang, MinGW, Go and Rust) in 36 configurations; the results, losses included, are in <code>docs/benchmark/v0.1.0</code>.</p><p>Not in this release: decompilation, type recovery and a graphical interface.</p>",
+  "keywords": [
+    "reverse engineering",
+    "disassembler",
+    "binary analysis",
+    "function recovery",
+    "elf",
+    "pe",
+    "x86-64",
+    "aarch64"
+  ],
+  "license": "Apache-2.0",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/fulgurite-sec/fulgurite/tree/v0.1.0/docs/benchmark/v0.1.0",
+      "relation": "isDocumentedBy",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://navedkhan.dev/",
+      "relation": "isDescribedBy",
+      "scheme": "url"
+    }
+  ]
+}

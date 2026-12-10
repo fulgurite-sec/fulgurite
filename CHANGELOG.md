@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-10)
+
+The first release: `fulg`, a command-line tool that loads ELF and PE files, disassembles
+x86, x86-64 and AArch64 code, and recovers functions and cross-references, each with a
+confidence and the evidence for it. Function recovery is measured against Binary Ninja,
+Ghidra, angr and rizin on 4,154 stripped binaries; every result, losses included, is in
+[`docs/benchmark/v0.1.0`](https://github.com/fulgurite-sec/fulgurite/blob/v0.1.0/docs/benchmark/v0.1.0/README.md). Not in this release:
+decompilation, type recovery, the Python API and the graphical interface.
+
+### Release v0.1.0 (2026-12-10)
+
+- `.zenodo.json` describes the release for its Zenodo archive and DOI: title, author
+  with ORCID, licence, keywords, and links to the benchmark and the project site.
+- `CITATION.cff`: version 0.1.0 and its date; the title and abstract say what this
+  release is (a disassembler; no decompiler yet, and confidences not yet calibrated).
+- README: how to download and verify a release, and the status (M0 and M1 done).
 
 ### Release workflow (2026-12-10)
 
