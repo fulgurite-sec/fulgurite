@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### angr and rizin exports; the same rules for every tool (2026-12-10)
+
+- `tools/measure/angr-export.sh` (angr 10.0.8, `CFGFast` with default options, no
+  libraries or debug information loaded) and `tools/measure/rizin-export.sh` (rizin
+  0.9.1, `aaa`) write `<binary>.angr.txt` and `<binary>.rizin.txt`; `cargo xtask
+  measure` scores both. angr's own alignment-padding "functions" are left out.
+- One set of rules for every tool, in `tools/measure/export-lib.sh` and the scorer: 1800
+  seconds per binary, wall clock from start to list (Ghidra's limit covered analysis
+  only before; Fulgurite now gets the same budget in `cargo xtask measure`); a tool's
+  own failure is a miss; a tool that finds nothing gets an empty list rather than none;
+  empty home directory and no debuginfod for every tool, and rizin's `/usr/lib/debug`
+  lookup pointed at an empty directory.
+- `tools/measure/ghidra-list.py` is now `rebase-list.py`, shared by Ghidra, angr and
+  rizin.
+- `tools/measure/setup-ubuntu.sh` makes an angr venv from hash-pinned requirements
+  (setuptools and wheel pinned too, for the two dependencies published only as source)
+  and installs rizin's official static build, SHA-256 checked.
+- Step 8 notes: the shared rules, angr and rizin, and the m8a.2xlarge plan.
+
 ### Ghidra export (2026-12-10)
 
 - `tools/measure/ghidra-export.sh`: writes Ghidra's function list for every ELF and PE

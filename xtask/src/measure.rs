@@ -2,22 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `cargo xtask measure CORPUS`: function-boundary precision and recall of
-//! Fulgurite, Binary Ninja and Ghidra against the corpus's true function lists
-//! (M1 step 8; `tools/measure/corpus.sh` builds the corpus).
+//! Fulgurite, Binary Ninja, Ghidra, angr and rizin against the corpus's true
+//! function lists (M1 step 8; `tools/measure/corpus.sh` builds the corpus).
 //!
 //! For each `truth/<config>/<name>.txt` the stripped binary is
 //! `bin/<config>/<name>`. Fulgurite is run on it here; the other tools'
-//! functions are read from `<binary>.bn.txt` (`tools/measure/bn-export.sh`) and
-//! `<binary>.ghidra.txt` (`tools/measure/ghidra-export.sh`) next to it, when
-//! they exist. Every list has one function per line, its entry address first
-//! (`0x...`); lines starting with `#` are comments. A list with a
-//! `# failed: REASON` line is one the tool failed to produce (it timed out or
-//! crashed): the binary counts, with nothing found. A missing list leaves the
-//! binary out of that tool's totals.
+//! functions are read from `<binary>.bn.txt`, `.ghidra.txt`, `.angr.txt` and
+//! `.rizin.txt` next to it (`tools/measure/*-export.sh`), when they exist.
+//! Every list has one function per line, its entry address first (`0x...`);
+//! lines starting with `#` are comments. A list with a `# failed: REASON` line
+//! is one the tool failed to produce (it timed out or crashed): the binary
+//! counts, with nothing found. A missing list leaves the binary out of that
+//! tool's totals. Every tool gets `TIMEOUT` (1800) seconds per binary; a
+//! Fulgurite run that takes longer counts as a miss too.
 //!
 //! A function counts when its entry address is a true entry. Entries outside
-//! executable segments (import entries some tools list) and in PLT sections (no symbol
-//! names them, so they are not in the true list) are left out of every list.
+//! executable segments (import entries some tools list) and in PLT sections
+//! (no symbol names them, so they are not in the true list) are left out of
+//! every list.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -32,7 +34,22 @@ const TOOLS: &[(&str, Option<&str>)] = &[
     ("fulgurite", None),
     ("binja", Some(".bn.txt")),
     ("ghidra", Some(".ghidra.txt")),
+    ("angr", Some(".angr.txt")),
+    ("rizin", Some(".rizin.txt")),
 ];
+
+/// Seconds each tool gets per binary, the same for every tool (the exporters
+/// read the same `TIMEOUT` variable). A Fulgurite run that takes longer counts
+/// as a miss, like another tool's timeout; it is not stopped early, only
+/// judged when it ends.
+const DEFAULT_TIMEOUT_SECS: u64 = 1800;
+
+fn timeout_secs() -> u64 {
+    std::env::var("TIMEOUT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_TIMEOUT_SECS)
+}
 
 /// The configs of the M1 exit criterion: stripped `-O2` gcc and clang builds
 /// for x86-64 (design document section 23).
@@ -289,7 +306,19 @@ fn run_tools(b: &Binary) -> Vec<Option<Found>> {
                     }
                     Err(e) => Err(e.to_string()),
                 };
-                f.ms = Some(start.elapsed().as_millis());
+                let elapsed = start.elapsed();
+                f.ms = Some(elapsed.as_millis());
+                let limit = timeout_secs();
+                let r = r.and_then(|fs| {
+                    if elapsed.as_secs() >= limit {
+                        Err(format!(
+                            "did not finish in {limit} s (took {} s)",
+                            elapsed.as_secs()
+                        ))
+                    } else {
+                        Ok(fs)
+                    }
+                });
                 match r {
                     Ok(fs) => {
                         f.entries = fs

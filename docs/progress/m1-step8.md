@@ -71,8 +71,8 @@ build):
 
 - runs Fulgurite (`Session::functions`) on every stripped binary, in parallel, and writes
   its list next to the binary (`.fulg.txt`);
-- reads Binary Ninja's and Ghidra's lists from `<binary>.bn.txt` and
-  `<binary>.ghidra.txt` where they exist (one function per line, entry address first).
+- reads the other tools' lists from `<binary>.bn.txt`, `.ghidra.txt`, `.angr.txt` and
+  `.rizin.txt` where they exist (one function per line, entry address first).
   A list holding only `# failed: REASON` is one the tool failed to produce (timed out,
   crashed): the binary counts, with nothing found, and the reason is listed under the
   tool's errors. A binary with no list is left out of that tool's totals;
@@ -88,6 +88,35 @@ It writes `OUT/results.md` and `OUT/results.csv` (one row per binary and tool):
   binja's" there is the share of the true functions Binary Ninja found that Fulgurite
   found too;
 - the 25 binaries where Fulgurite misses most, with the first names missed.
+
+## The same rules for every tool
+
+Every exporter (`tools/measure/*-export.sh`; the shared part is `export-lib.sh`) and
+the scorer follow the same rules, so no tool is measured more kindly than another:
+
+- **Time.** Each tool gets `TIMEOUT` seconds per binary (1800, 30 minutes), wall clock
+  from starting it to its list being written. Results are function recovery within
+  that budget. Fulgurite gets the same budget in `cargo xtask measure`: a run that takes
+  longer counts as a miss (it is judged when it ends, not stopped early).
+- **The tool's own failure is a miss.** If a tool does not finish in time, crashes, or
+  is killed (most likely for memory), its list holds only `# failed: REASON`: the
+  binary counts as one where the tool found nothing, and the reason is listed under the
+  tool's errors. A partial list is never used.
+- **Finding nothing is a result.** A tool that finishes with no functions gets an empty
+  list, counted the same way.
+- **A failure on this side writes no list** (the export cannot be read, the load offset
+  cannot be worked out, a debug file was loaded), so the binary is left out of that
+  tool's totals and listed in `<tool>-export-failed.txt`.
+- **Default analysis, nothing tuned**, with the tool's own exclusions only where the tool
+  itself marks an entry as not a function (angr's alignment padding).
+- **No help from outside the binary.** Each tool runs with an empty home directory of
+  its own (none of the user's settings or caches) and without `DEBUGINFOD_URLS` or
+  `DEBUGINFOD_CLIENT_CACHE`; local debug-file directories are switched off where a tool
+  has one. Ghidra showed why: with `/usr/bin/true`'s debug file in the local debuginfod
+  cache, it "found" 95 functions by build ID and 39 on its own.
+- **Addresses.** Each list is in the file's own addresses; the load offset is worked out
+  from the section addresses and checked against `llvm-objdump -h`
+  (`rebase-list.py`, `bn-linear.py`).
 
 ## IDA
 
@@ -137,26 +166,20 @@ tools/measure/bn-export.sh ~/corpus/bin     # JOBS=8 TIMEOUT=1800 IDLE=10
 at once:
 
 1. Import into a throwaway project and run Ghidra's default auto-analysis, nothing
-   turned on or off (the Aggressive Instruction Finder stays off, as Ghidra ships it),
-   with at most `TIMEOUT` (1800) seconds of analysis.
+   turned on or off (the Aggressive Instruction Finder stays off, as Ghidra ships it).
 2. `tools/measure/ghidra/ExportFunctions.java` (a post-script) writes Ghidra's version,
    the loaded memory blocks and every function's entry. Imported functions (external,
    or in the artificial EXTERNAL block Ghidra's ELF loader adds) are left out; PLT
    thunks are kept and the scorer drops them, as for every tool.
-3. `tools/measure/ghidra-list.py` subtracts Ghidra's load offset (0x100000 for a
+3. `tools/measure/rebase-list.py` subtracts Ghidra's load offset (0x100000 for a
    position-independent ELF), worked out and checked the same way as for Binary Ninja,
    and writes `<binary>.ghidra.txt`.
 
-Each Ghidra runs with an empty home directory and without `DEBUGINFOD_URLS` or
-`DEBUGINFOD_CLIENT_CACHE`. Ghidra's DWARF analysis otherwise looks up a stripped
-binary's debug file by its build ID and loads every function from it: on Arch, with
-`/usr/bin/true` in the local debuginfod cache, Ghidra "found" 95 functions this way and
-39 on its own. If Ghidra still reports loading an external debug file, the binary gets
-no list.
-
-If analysis does not finish in time, the post-script writes nothing and the exporter
-writes a list holding only `# failed: ...`, so the binary counts as one where Ghidra
-found nothing, never as a partial list.
+Ghidra's DWARF analysis looks up a stripped binary's debug file by its build ID
+(debuginfod, its cache, `/usr/lib/debug`-style directories) and loads every function
+from it, so on top of the rules above: if Ghidra's log still shows an external debug
+file being loaded, the binary gets no list. If analysis hits the time limit, the
+post-script writes nothing (`analysisTimeoutOccurred`).
 
 Checked on Arch with Ghidra 12.2 (Arch's build; the server uses the official release):
 `/usr/bin/true` (PIE, 39 functions in 16 s; Ghidra misses `main` because `true` calls
@@ -171,12 +194,67 @@ one core per binary; at 24 minutes for `git`, the largest corpus binaries may re
 its SHA-256.
 
 ```sh
-tools/measure/ghidra-export.sh ~/corpus/bin   # JOBS=8 TIMEOUT=1800 MAXMEM=8G
+tools/measure/ghidra-export.sh ~/corpus/bin   # JOBS=8 TIMEOUT=1800 MAXMEM=3G
+```
+
+## angr
+
+`tools/measure/angr-export.sh` runs `tools/measure/angr/export.py` on each binary with
+the measurement venv's Python: `angr.Project(binary, auto_load_libs=False,
+load_debug_info=False)` and `CFGFast()` with its default options. It writes every
+function in the binary except:
+
+- the ones angr makes up for imports and syscalls (SimProcedures, not in the binary);
+- the ones angr itself marks as alignment padding (`Function.is_alignment`): CFGFast
+  makes a "function" of each run of padding between functions and says so. On
+  `/usr/bin/true` that is 165 of its 261 entries; the other 96 match Binary Ninja's list
+  but for three.
+
+angr 10.0.8 and every dependency are pinned with hashes in `angr/requirements.txt`
+(made for Python 3.12 on x86-64 Linux, Ubuntu 24.04's). Two dependencies, `arpy` and
+`mulpyplexer`, are published only as source, so setuptools and wheel are pinned with
+hashes too (`angr/build-requirements.txt`) and used without build isolation: nothing is
+fetched unchecked. `setup-ubuntu.sh` makes the venv at `/opt/angr-venv`. An exception in
+angr counts as its own failure (`angr raised ...`).
+
+Checked on Arch (angr 10.0.8, Python 3.12): `/usr/bin/true` (96 functions, 2 s), `git`
+(5357, 150 s; 5303 shared with Binary Ninja), a static gcc build (1306, 27 s) and a
+MinGW PE file (95, 2 s); a truncated ELF gives `angr raised ELFParseError`. angr uses
+about one core per binary; its memory on big static binaries is not measured yet.
+
+```sh
+tools/measure/angr-export.sh ~/corpus/bin     # JOBS=8 TIMEOUT=1800 ANGR_PYTHON=/opt/angr-venv/bin/python
+```
+
+## rizin
+
+`tools/measure/rizin-export.sh` runs `rizin -N -q -c aaa -c iSj -c aflj` on each binary:
+`aaa` is the analysis rizin's documentation recommends (plain rizin analyses nothing
+until asked; `aaaa` is marked experimental). `-N` reads no rizinrc file. rizin's
+debug-file directory (by default `/usr/lib/debug`, searched by build ID) is pointed at an
+empty directory and its debuginfod lookup stays off, as by default. Every function
+rizin lists is written; `tools/measure/rizin/convert.py` turns its JSON into the export
+format. rizin loads files at their own addresses (offset 0, still checked).
+
+`setup-ubuntu.sh` installs rizin 0.9.1's official static build, checked against its
+SHA-256.
+
+Checked on Arch with rizin 0.9.1: `/usr/bin/true` (36 functions, all also in Binary
+Ninja's list, under 1 s), `git` (3514, 14 s), a static gcc build (1162, 3 s) and a MinGW
+PE file (77, under 1 s); a truncated ELF gives an empty list.
+
+```sh
+tools/measure/rizin-export.sh ~/corpus/bin    # JOBS=8 TIMEOUT=1800
 ```
 
 ## Running it
 
-On an Ubuntu 24.04 server (`c7i.8xlarge`, 32 vCPU and 64 GB, 100 GB disk was the plan):
+On Ubuntu 24.04 `m8a.2xlarge` servers (8 physical cores, no SMT, 32 GiB; `JOBS=8`
+fits, with Ghidra at `MAXMEM=3G`), one per AWS region when the run is split by tool.
+The corpus is built once and copied with its SHA-256 sums, never rebuilt per machine.
+A sizing run comes first: the exporters on one config's directory (for example
+`~/corpus/bin/gcc-O2`), to estimate the hours of the whole run.
+
 
 ```sh
 git clone https://github.com/fulgurite-sec/fulgurite && cd fulgurite
@@ -184,6 +262,8 @@ tools/measure/setup-ubuntu.sh && . ~/.cargo/env
 tools/measure/corpus.sh ~/corpus                         # builds and true lists
 tools/measure/bn-export.sh ~/corpus/bin                  # Binary Ninja Free lists
 tools/measure/ghidra-export.sh ~/corpus/bin              # Ghidra lists
+tools/measure/angr-export.sh ~/corpus/bin                # angr lists
+tools/measure/rizin-export.sh ~/corpus/bin               # rizin lists
 cargo run --release -p xtask -- measure ~/corpus         # ~/corpus/results.md
 ```
 

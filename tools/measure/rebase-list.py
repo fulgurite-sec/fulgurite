@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 MD Naved Raja Khan
 # SPDX-License-Identifier: Apache-2.0
-"""Turns ExportFunctions.java's output into the measurement's list format.
+"""Turns a tool's raw function export into the measurement's list format, in the
+file's own addresses. Used by ghidra-export.sh, angr-export.sh and
+rizin-export.sh.
 
-    ghidra-list.py EXPORT BINARY > BINARY.ghidra.txt
+    rebase-list.py TOOL HEADER EXPORT BINARY > BINARY.<tool>.txt
 
-Ghidra may load the binary at another base (a position-independent ELF at
-0x100000). The offset is the difference between the memory block addresses
-in the export and the same sections in the file (llvm-objdump -h); every
-section both list must agree on it, or nothing is written.
+EXPORT, written by the tool's exporter, has three kinds of lines:
 
-Prints one function per line, entry address first, in the file's addresses:
+    # version 12.2
+    # block .text 0x102040        a loaded section, in the tool's addresses
+    0x102480 main                 a function's entry, in the tool's addresses
+
+A tool may load the binary at another base (Ghidra a position-independent ELF
+at 0x100000, angr at 0x400000). The offset is the difference between the block
+addresses in the export and the same sections in the file (llvm-objdump -h);
+every section both list must agree on it, or nothing is written. An export
+with no functions gives a list with none (the tool found nothing).
+
+HEADER is the first comment line, with {version} replaced. Prints:
 
     # ghidra Ghidra 12.2, analyzeHeadless default analysis
     # ghidra offset 0x100000 subtracted
@@ -37,9 +46,9 @@ def file_sections(binary):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit("usage: ghidra-list.py EXPORT BINARY")
-    export, binary = sys.argv[1:]
+    if len(sys.argv) != 5:
+        sys.exit("usage: rebase-list.py TOOL HEADER EXPORT BINARY")
+    tool, header, export, binary = sys.argv[1:]
     version = None
     blocks = {}
     functions = []
@@ -57,7 +66,11 @@ def main():
     if version is None:
         sys.exit("no version line in the export")
     if not functions:
-        sys.exit("no functions in the export")
+        # Finding nothing is the tool's result, not a failure: an empty list,
+        # which the scorer counts with nothing found.
+        print(f"# {tool} {header.replace('{version}', version)}")
+        print(f"# {tool} found no functions")
+        return
 
     theirs = file_sections(binary)
     offsets = {blocks[s] - theirs[s] for s in blocks.keys() & theirs.keys()}
@@ -65,8 +78,8 @@ def main():
         sys.exit(f"cannot work out the load offset (sections in common give {sorted(offsets)})")
     offset = offsets.pop()
 
-    print(f"# ghidra Ghidra {version}, analyzeHeadless default analysis")
-    print(f"# ghidra offset {offset:#x} subtracted")
+    print(f"# {tool} {header.replace('{version}', version)}")
+    print(f"# {tool} offset {offset:#x} subtracted")
     for va, name in sorted({(va - offset, name) for va, name in functions}):
         print(f"{va:#x} {name}".rstrip())
 

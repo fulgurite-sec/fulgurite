@@ -7,7 +7,7 @@
 //   analyzeHeadless ... -postScript ExportFunctions.java OUTPUT
 //
 // OUTPUT gets Ghidra's version, the loaded memory blocks (name and start, so
-// ghidra-list.py can work out the load offset) and one line per function, entry
+// rebase-list.py can work out the load offset) and one line per function, entry
 // address first, in Ghidra's addresses. Imported functions (external, or in the
 // artificial EXTERNAL block the ELF loader adds) are left out. If analysis hit -analysisTimeoutPerFile, nothing is written: a list from
 // an unfinished analysis would be counted as if it were complete.
