@@ -18,32 +18,62 @@ stays rejected. A **Question Mode** helps beginners know where to look.
 
 ## Status
 
-Milestone M0 ("Inspect") done. Milestone M1 ("Functions") in progress.
+**v0.1.0** (10 December 2026): milestones M0 ("Inspect") and M1 ("Functions") are done.
+`fulg` loads ELF and PE files, disassembles x86, x86-64 and AArch64 code, and recovers
+functions and cross-references with a confidence and evidence for each. On gcc and
+clang `-O2` it finds 99.96% of functions at 99.99% precision; where it is behind other
+tools (binaries without unwind tables, Go, 32-bit Windows) is listed in the
+[benchmark](docs/benchmark/v0.1.0/README.md). Decompilation, types, the Python API and
+the GUI come in later milestones.
 
-- Step 1 done: ELF header and program headers ([notes](docs/progress/m0-step1.md))
-- Step 2 done: sections, symbols, versions, canary and FORTIFY ([notes](docs/progress/m0-step2.md))
-- Step 3 done: relocations, notes, libraries, CFI / separate-code / library-path checks ([notes](docs/progress/m0-step3.md))
-- Step 4 done: the PE loader, code seeds for both formats ([notes](docs/progress/m0-step4.md))
-- Step 5 done: the x86 / x86-64 decoder and `fulg disasm` ([notes](docs/progress/m0-step5.md))
-- Step 6 done: the AArch64 decoder, generated from Arm's machine-readable specification ([notes](docs/progress/m0-step6.md))
-
-M1:
-
-- Step 1 done: the fact store, every claim with status, confidence and evidence ([notes](docs/progress/m1-step1.md))
-- Step 2 done: the analysis cache in SQLite ([notes](docs/progress/m1-step2.md))
-- Step 3 done: `.eh_frame` and the seed pass ([notes](docs/progress/m1-step3.md))
-- Step 4 done: CFG recovery and `fulg functions` ([notes](docs/progress/m1-step4.md))
-- Step 5 done: no-return analysis ([notes](docs/progress/m1-step5.md))
-- Step 6 done: jump tables, register values, AArch64 address pairs and PLT stubs ([notes](docs/progress/m1-step6.md))
-- Step 7 done: cross-references and `fulg xrefs` ([notes](docs/progress/m1-step7.md))
-- Step 8 in progress: the corpus measurement against Binary Ninja; the tools are
-  ready, the full run is next ([notes](docs/progress/m1-step8.md))
+- M0: [step 1](docs/progress/m0-step1.md) ELF headers, [2](docs/progress/m0-step2.md)
+  sections and symbols, [3](docs/progress/m0-step3.md) relocations and checks,
+  [4](docs/progress/m0-step4.md) the PE loader, [5](docs/progress/m0-step5.md) the x86
+  decoder, [6](docs/progress/m0-step6.md) the AArch64 decoder
+- M1: [step 1](docs/progress/m1-step1.md) the fact store, [2](docs/progress/m1-step2.md)
+  the SQLite cache, [3](docs/progress/m1-step3.md) seeds, [4](docs/progress/m1-step4.md)
+  CFG recovery, [5](docs/progress/m1-step5.md) no-return analysis,
+  [6](docs/progress/m1-step6.md) jump tables and register values,
+  [7](docs/progress/m1-step7.md) cross-references, [8](docs/progress/m1-step8.md) the
+  measurement
 
 See [`CHANGELOG.md`](CHANGELOG.md).
 
 - Architecture design: [`docs/design.md`](docs/design.md)
 - v1 scope: x86-64 + ARM64, ELF + PE
 - Stack: Rust core, Python API (PyO3), Tauri + React GUI
+
+## Install
+
+Download the archive for your system from the
+[releases page](https://github.com/fulgurite-sec/fulgurite/releases):
+
+| System | Archive |
+|---|---|
+| Linux x86-64 (static) | `fulgurite-0.1.0-x86_64-unknown-linux-musl.tar.gz` |
+| Linux AArch64 (static) | `fulgurite-0.1.0-aarch64-unknown-linux-musl.tar.gz` |
+| macOS, Apple silicon | `fulgurite-0.1.0-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `fulgurite-0.1.0-x86_64-apple-darwin.tar.gz` |
+| Windows x86-64 | `fulgurite-0.1.0-x86_64-pc-windows-msvc.zip` |
+
+Each holds `fulg` (`fulg.exe` on Windows), LICENSE, NOTICE and this README.
+
+**Verify it.** Every archive has a SHA-256 in `SHA256SUMS`, a cosign signature bundle
+(`.sigstore.json`) made by the release workflow, and a GitHub build-provenance
+attestation:
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS
+cosign verify-blob --bundle FILE.sigstore.json \
+  --certificate-identity "https://github.com/fulgurite-sec/fulgurite/.github/workflows/release.yml@refs/tags/v0.1.0" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com FILE
+gh attestation verify FILE --repo fulgurite-sec/fulgurite
+```
+
+**Not signed for the operating system.** The macOS binaries are not notarized and the
+Windows binary has no Authenticode signature, so Gatekeeper and SmartScreen warn the
+first time. On macOS, after verifying the archive, clear the quarantine flag with
+`xattr -d com.apple.quarantine fulg`. On Windows, choose "More info", then "Run anyway".
 
 ## Build and run
 
