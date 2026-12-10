@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Measurement: fixes from the first run on Ubuntu (2026-12-10)
+
+- `tools/measure/setup-ubuntu.sh` installs `m4` and `bison`: groff's configure needs
+  them, and every groff build failed without them.
+- `tools/measure/corpus.sh` builds coreutils in `clang-O2-static` and `gcc-O2-nopie`
+  again, and `stdbuf` in every config. The config's `-static`, `-no-pie` and `-fno-pie`
+  also reached the one shared library coreutils builds, `src/libstdbuf.so`, and broke
+  it (`-fno-pie` cancels its `-fPIC`); that library and its one object now get the
+  config's flags without those three, through make target-specific variables.
+  coreutils' configure decided whether to build `stdbuf` by linking a test program
+  with the same flags, so `gcc-O2-static` and `clang-O2-nopie` had silently left
+  `stdbuf` and `libstdbuf.so` out; it is now told to build them
+  (`utils_cv_stdbuf_supported=yes`). Every other file is built as before (checked: the
+  other 107 coreutils binaries of those two configs are byte-identical). In the
+  `-static` configs `libstdbuf.so` is still a shared library.
+- `tools/measure/setup-ubuntu.sh` sets needrestart to list services rather than restart
+  them, so an `apt-get install` during a run cannot restart the run.
+
 ### angr and rizin exports; the same rules for every tool (2026-12-10)
 
 - `tools/measure/angr-export.sh` (angr 10.0.8, `CFGFast` with default options, no

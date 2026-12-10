@@ -252,6 +252,9 @@ tools/measure/rizin-export.sh ~/corpus/bin    # JOBS=8 TIMEOUT=1800
 On Ubuntu 24.04 `m8a.2xlarge` servers (8 physical cores, no SMT, 32 GiB; `JOBS=8`
 fits, with Ghidra at `MAXMEM=3G`), one per AWS region when the run is split by tool.
 The corpus is built once and copied with its SHA-256 sums, never rebuilt per machine.
+`setup-ubuntu.sh` sets Ubuntu's needrestart to list services instead of restarting
+them: otherwise any later `apt-get install` restarts a run started as a service
+(`systemd-run`) and loses the exports in progress.
 A sizing run comes first: the exporters on one config's directory (for example
 `~/corpus/bin/gcc-O2`), to estimate the hours of the whole run.
 

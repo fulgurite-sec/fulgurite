@@ -140,6 +140,9 @@ unpack() {
 # --- Builders. Each runs in an empty directory with CC, CXX, CFLAGS, LDFLAGS,
 # HOST, AR and RANLIB set, and prints the paths of the binaries it made.
 
+# Extra make arguments for one autotools build (a builder sets them locally).
+MAKE_ARGS=()
+
 autotools() {
     local dirs=$1
     shift
@@ -149,7 +152,7 @@ autotools() {
     FORCE_UNSAFE_CONFIGURE=1 ./configure "${host_arg[@]}" CC="$CC" CXX="$CXX" \
         CFLAGS="$CFLAGS" CXXFLAGS="$CFLAGS" LDFLAGS="$LDFLAGS" AR="$AR" RANLIB="$RANLIB" \
         --disable-nls "$@" >&2 || return 1
-    make -j"${MAKEJOBS:-2}" >&2 || return 1
+    make -j"${MAKEJOBS:-2}" "${MAKE_ARGS[@]}" >&2 || return 1
     for d in $dirs; do
         find "$d" -maxdepth 1 -type f \( -perm -u+x -o -name '*.so' \) | while IFS= read -r f; do
             if is_binary "$f"; then echo "$f"; fi
@@ -158,9 +161,31 @@ autotools() {
     return 0
 }
 
+# A config's -static, -no-pie and -fno-pie are for executables. coreutils also
+# builds one shared library, src/libstdbuf.so (stdbuf preloads it), from one
+# object, and with them it fails: gcc's -fno-pie cancels the -fPIC coreutils
+# compiles that object with, -no-pie makes gcc link an executable ("undefined
+# reference to main"), and clang refuses -shared with -static. So that object
+# and that library get the config's flags without those three, through GNU make
+# target-specific variables; every other file is built exactly as before.
+# coreutils' configure decides whether to build stdbuf by linking a test program
+# with -shared and those same flags, so without the override some configs would
+# leave it out silently; every config builds it. In the -static configs the
+# library itself is still a shared library: it cannot be anything else.
 build_coreutils() {
+    local f so_cflags=() so_ldflags=()
+    for f in $CFLAGS; do
+        case $f in -fno-pie) ;; *) so_cflags+=("$f") ;; esac
+    done
+    for f in $LDFLAGS; do
+        case $f in -static | -no-pie) ;; *) so_ldflags+=("$f") ;; esac
+    done
+    local MAKE_ARGS=(
+        "--eval=src/libstdbuf_so-libstdbuf.o: CFLAGS = ${so_cflags[*]}"
+        "--eval=src/libstdbuf.so: LDFLAGS = ${so_ldflags[*]}"
+    )
     autotools src --without-selinux --without-openssl --without-libgmp \
-        --disable-acl --disable-xattr --disable-libcap
+        --disable-acl --disable-xattr --disable-libcap utils_cv_stdbuf_supported=yes
 }
 build_grep() { autotools src --disable-perl-regexp; }
 build_sed() { autotools sed --without-selinux --disable-acl; }
