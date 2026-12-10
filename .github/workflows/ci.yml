@@ -16,8 +16,30 @@ env:
   LLVM_VERSION: 23
 
 jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Does the change need the build and tests?
+        id: changes
+        # Only documentation (tools/ci/changes.sh lists it) skips them.
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash tools/ci/changes.sh
+
   check:
     name: fmt, clippy, test, layers
+    needs: changes
+    # A job skipped here counts as passed for the required checks. If `changes`
+    # itself fails, the tests run rather than being skipped.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +47,12 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
+      - name: Cache
+        # Keyed on the toolchain, Cargo.lock and the Cargo.toml files; saved
+        # only from main, so a pull request cannot fill the cache for others.
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
@@ -53,6 +81,8 @@ jobs:
 
   msrv:
     name: minimum supported Rust (1.88)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,5 +90,9 @@ jobs:
         run: |
           rustup toolchain install 1.88 --profile minimal
           rustup default 1.88
+      - name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check
         run: cargo check --workspace --all-targets --locked

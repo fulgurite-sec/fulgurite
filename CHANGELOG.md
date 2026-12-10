@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### CI: no build for documentation-only changes (2026-12-10)
+
+- `tools/ci/changes.sh`, run by a new `what changed` job in `ci.yml`: the build and
+  test jobs are skipped when every changed file is documentation (Markdown,
+  `docs/assets/`, `CITATION.cff`, `LICENSE`, `NOTICE`, issue templates) and none of
+  them is included by the Rust sources. Anything else, or a change that cannot be
+  worked out, runs them; if the `what changed` job fails, they run too. A job
+  skipped this way counts as passed for the required checks.
+- Both Rust jobs cache the build (`Swatinem/rust-cache`, pinned to a commit), saved
+  only from `main`.
+
 ### Release gate per release (2026-12-10)
 
 - Design §1.5 and §21.7: until v1, a release is gated only on the metrics for what it
