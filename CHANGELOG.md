@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### CI: no merge-conflict markers (2026-12-10)
+
+- The `hygiene` check (`tools/ci/hygiene.sh`) fails a pull request when any file at
+  its head has a merge-conflict marker line (`<<<<<<< `, `||||||| `, `=======`,
+  `>>>>>>> `). The whole tree is checked, not only the lines the pull request adds.
+  PR #11 merged `CHANGELOG.md` with markers in it; #12 removed them.
+
 ### CI: no build for documentation-only changes (2026-12-10)
 
 - `tools/ci/changes.sh`, run by a new `what changed` job in `ci.yml`: the build and

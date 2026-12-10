@@ -7,7 +7,10 @@
 #   1. the branch is named `type/short-description` (lowercase);
 #   2. no blocked word appears in the branch name, the PR title or body, any
 #      commit's message, author or committer, any added or renamed file path,
-#      or any added line.
+#      or any added line;
+#   3. no file at the pull request's head has a merge-conflict marker line
+#      (`<<<<<<< `, `||||||| `, `=======`, `>>>>>>> ` at the start of a line;
+#      write Markdown headings with `#`, not a `=======` underline).
 #
 # The blocked words come from the BLOCKED_WORDS secret (an extended regular
 # expression, matched case-insensitively) so that the list is not published.
@@ -67,7 +70,14 @@ done < <(git diff --unified=0 --no-color --diff-filter=ACMR "$base" "$HEAD_SHA" 
     /^\+/ { print file ":" line "\t" substr($0, 2); line++ }
 ')
 
+# Conflict markers anywhere in the tree, not only in added lines: one already on
+# main fails every pull request until it is removed.
+while IFS= read -r where; do
+    problem "$where: a merge-conflict marker line"
+done < <(git grep -I -n -E -e '^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>)( |$)' -e '^=======$' "$HEAD_SHA" |
+    cut -d: -f2,3)
+
 if [[ $fail -ne 0 ]]; then
     exit 1
 fi
-echo "branch name and attribution: ok"
+echo "branch name, attribution and conflict markers: ok"
