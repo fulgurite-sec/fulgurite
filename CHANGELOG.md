@@ -46,6 +46,17 @@
   `>>>>>>> `). The whole tree is checked, not only the lines the pull request adds.
   PR #11 merged `CHANGELOG.md` with markers in it; #12 removed them.
 
+### Bot: keep pull requests up to date (2026-12-10)
+
+- `main`'s rules require a branch to be up to date before it merges, so each merge
+  left every other open pull request waiting for "Update branch". After every push to
+  `main` the bot now updates each open pull request with auto-merge on that `main` has
+  moved past (`tools/ci/update-behind.sh`), and a pull request whose checks finish
+  after `main` moved is updated instead of failing to merge. The update is a merge of
+  `main` into the branch, made as the project's GitHub App so CI runs again; the squash
+  merge keeps `main` linear. When the update conflicts, or a fork does not allow edits
+  by maintainers, the bot says so on the pull request once.
+
 ### Bot: merge as soon as the checks pass (2026-12-10)
 
 - A new bot job runs when the `ci` or `hygiene` workflow finishes on a pull request.

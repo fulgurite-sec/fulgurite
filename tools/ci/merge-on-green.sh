@@ -17,16 +17,21 @@
 # the meantime is never merged unchecked, and GitHub still enforces every rule
 # on the merge itself.
 #
+# main's rules require a branch to be up to date before it merges. If main has
+# moved on since HEAD_SHA (another pull request merged while the checks ran),
+# the pull request is updated with main instead (bot-lib.sh); CI runs again on
+# the new commit and this script merges it when that finishes.
+#
 # Environment:
 #   REPO        owner/name
 #   HEAD_SHA    the commit the finished workflow ran on
 #   READ_TOKEN  token to read pull requests, checks and rules
-#   GH_TOKEN    token to merge with (the App's)
-#   DRY_RUN=1   say what would happen, merge nothing
+#   GH_TOKEN    token to merge and update with (the App's)
+#   DRY_RUN=1   say what would happen, change nothing
 set -euo pipefail
 
-: "${REPO:?}" "${HEAD_SHA:?}" "${READ_TOKEN:?}"
-read_api() { GH_TOKEN=$READ_TOKEN gh api "$@"; }
+: "${HEAD_SHA:?}"
+. "$(dirname "$0")/bot-lib.sh"
 
 # Open pull requests whose head is this commit and that have auto-merge on.
 prs=$(read_api "repos/$REPO/commits/$HEAD_SHA/pulls" \
@@ -75,6 +80,11 @@ if [ $waiting -ne 0 ]; then
 fi
 
 for pr in $prs; do
+    if [ "$(behind "$pr" "$HEAD_SHA")" -gt 0 ]; then
+        echo "#$pr is green but behind its base branch"
+        update "$pr" "$HEAD_SHA"
+        continue
+    fi
     if [ -n "${DRY_RUN:-}" ]; then
         echo "would merge #$pr at $HEAD_SHA"
         continue

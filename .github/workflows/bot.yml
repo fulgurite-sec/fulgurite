@@ -13,7 +13,12 @@
 #   - When the ci or hygiene workflow finishes on a pull request with
 #     auto-merge on, tools/ci/merge-on-green.sh merges it at once if every
 #     required check has passed on that commit. GitHub's auto-merge does the
-#     same but can lag or not fire (PR #13 sat green until "/merge").
+#     same but can lag or not fire (PR #13 sat green until "/merge"). If main
+#     has moved on meanwhile, it updates the pull request with main instead.
+#   - After every push to main (a merge), tools/ci/update-behind.sh updates each
+#     open pull request with auto-merge on that main has moved past: main's
+#     rules require a branch to be up to date before it merges. CI runs again
+#     on the updated branch, and the job above merges it when green.
 #
 # It acts as the project's GitHub App (secrets BOT_CLIENT_ID and
 # BOT_PRIVATE_KEY), not with the workflow token: GitHub starts no workflows
@@ -36,12 +41,14 @@ on:
   workflow_run:
     workflows: [ci, hygiene]
     types: [completed]
+  push:
+    branches: [main]
 
 # The workflow token is not used; the App's installation token is.
 permissions: {}
 
 concurrency:
-  group: bot-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha }}
+  group: bot-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha || github.ref }}
 
 jobs:
   auto-merge-own:
@@ -142,11 +149,13 @@ jobs:
       checks: read
       pull-requests: read
     steps:
-      - name: The script, from main
+      - name: The scripts, from main
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: tools/ci/merge-on-green.sh
+          sparse-checkout: |
+            tools/ci/merge-on-green.sh
+            tools/ci/bot-lib.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Act as the project's GitHub App
@@ -165,3 +174,37 @@ jobs:
           READ_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: bash tools/ci/merge-on-green.sh
+
+  update-behind:
+    name: update pull requests main has moved past
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: The scripts, from main
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/ci/update-behind.sh
+            tools/ci/bot-lib.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Act as the project's GitHub App
+        id: app
+        # v3.4.0, pinned by commit (see above).
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Update pull requests that are behind
+        env:
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.ref_name }}
+          READ_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: bash tools/ci/update-behind.sh
