@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `cargo xtask measure CORPUS`: function-boundary precision and recall of
-//! Fulgurite and Binary Ninja against the corpus's true function lists
+//! Fulgurite, Binary Ninja and Ghidra against the corpus's true function lists
 //! (M1 step 8; `tools/measure/corpus.sh` builds the corpus).
 //!
 //! For each `truth/<config>/<name>.txt` the stripped binary is
-//! `bin/<config>/<name>`. Fulgurite is run on it here; Binary Ninja's
-//! functions are read from `<binary>.bn.txt` next to it, when it exists. Every list has one function per line, its
-//! entry address first (`0x...`); lines starting with `#` are comments.
+//! `bin/<config>/<name>`. Fulgurite is run on it here; the other tools'
+//! functions are read from `<binary>.bn.txt` (`tools/measure/bn-export.sh`) and
+//! `<binary>.ghidra.txt` (`tools/measure/ghidra-export.sh`) next to it, when
+//! they exist. Every list has one function per line, its entry address first
+//! (`0x...`); lines starting with `#` are comments. A list with a
+//! `# failed: REASON` line is one the tool failed to produce (it timed out or
+//! crashed): the binary counts, with nothing found. A missing list leaves the
+//! binary out of that tool's totals.
 //!
 //! A function counts when its entry address is a true entry. Entries outside
 //! executable segments (import entries some tools list) and in PLT sections (no symbol
@@ -23,7 +28,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 /// The tools compared, with the file suffix of their exported lists.
-const TOOLS: &[(&str, Option<&str>)] = &[("fulgurite", None), ("binja", Some(".bn.txt"))];
+const TOOLS: &[(&str, Option<&str>)] = &[
+    ("fulgurite", None),
+    ("binja", Some(".bn.txt")),
+    ("ghidra", Some(".ghidra.txt")),
+];
 
 /// The configs of the M1 exit criterion: stripped `-O2` gcc and clang builds
 /// for x86-64 (design document section 23).
@@ -314,12 +323,22 @@ fn run_tools(b: &Binary) -> Vec<Option<Found>> {
                         .map(|(v, _)| v)
                         .filter(|&v| keep(v))
                         .collect(),
+                    error: failure(&text),
                     ..Found::default()
                 }),
         };
         out.push(found);
     }
     out
+}
+
+/// The reason in a list's `# failed: REASON` line: the tool itself failed on the
+/// binary (timed out, crashed), so the list is empty and the binary counts as
+/// one where the tool found nothing.
+fn failure(list: &str) -> Option<String> {
+    list.lines()
+        .find_map(|l| l.strip_prefix("# failed:"))
+        .map(|r| r.trim().to_owned())
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -339,7 +358,8 @@ fn report(binaries: &[Binary], results: &[Vec<Option<Found>>]) -> String {
         out,
         "A function counts when its entry address is a true entry. Recall: true functions found. \
          Precision: functions found that are true. Totals over all functions of the binaries each \
-         tool has a list for.\n"
+         tool has a list for; a binary the tool failed on (timed out, crashed) counts, with nothing \
+         found.\n"
     );
 
     // Per config, and the gate and overall rows.
@@ -484,18 +504,21 @@ fn report(binaries: &[Binary], results: &[Vec<Option<Found>>]) -> String {
             );
         }
     }
-    let failed: Vec<String> = all
-        .iter()
-        .filter_map(|&i| {
-            let e = results[i][0].as_ref()?.error.as_ref()?;
-            Some(format!(
-                "- {}/{}: {e}",
-                binaries[i].config, binaries[i].name
-            ))
-        })
-        .collect();
-    if !failed.is_empty() {
-        let _ = writeln!(out, "\n## Fulgurite errors\n\n{}", failed.join("\n"));
+    // Binaries a tool failed on; each counts as one where it found nothing.
+    for (t, (tool, _)) in TOOLS.iter().enumerate() {
+        let failed: Vec<String> = all
+            .iter()
+            .filter_map(|&i| {
+                let e = results[i][t].as_ref()?.error.as_ref()?;
+                Some(format!(
+                    "- {}/{}: {e}",
+                    binaries[i].config, binaries[i].name
+                ))
+            })
+            .collect();
+        if !failed.is_empty() {
+            let _ = writeln!(out, "\n## {tool} errors\n\n{}", failed.join("\n"));
+        }
     }
     let ms: u128 = results.iter().filter_map(|r| r[0].as_ref()?.ms).sum();
     let _ = writeln!(
@@ -552,4 +575,30 @@ fn per_binary_csv(binaries: &[Binary], results: &[Vec<Option<Found>>]) -> String
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_list_has_a_reason_and_no_entries() {
+        let text = "# ghidra Ghidra 12.2, analyzeHeadless default analysis\n\
+                    # failed: analysis did not finish in 1800 s\n";
+        assert_eq!(
+            failure(text).as_deref(),
+            Some("analysis did not finish in 1800 s")
+        );
+        assert_eq!(parse_list(text).count(), 0);
+    }
+
+    #[test]
+    fn ordinary_list_has_no_failure() {
+        let text = "# ghidra offset 0x100000 subtracted\n0x2480 main\n0x2590 entry\n";
+        assert_eq!(failure(text), None);
+        assert_eq!(
+            parse_list(text).collect::<Vec<_>>(),
+            [(0x2480, "main"), (0x2590, "entry")]
+        );
+    }
 }

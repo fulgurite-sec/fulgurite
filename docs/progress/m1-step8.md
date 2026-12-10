@@ -71,8 +71,11 @@ build):
 
 - runs Fulgurite (`Session::functions`) on every stripped binary, in parallel, and writes
   its list next to the binary (`.fulg.txt`);
-- reads Binary Ninja's list from `<binary>.bn.txt` where it exists (one function per
-  line, entry address first);
+- reads Binary Ninja's and Ghidra's lists from `<binary>.bn.txt` and
+  `<binary>.ghidra.txt` where they exist (one function per line, entry address first).
+  A list holding only `# failed: REASON` is one the tool failed to produce (timed out,
+  crashed): the binary counts, with nothing found, and the reason is listed under the
+  tool's errors. A binary with no list is left out of that tool's totals;
 - leaves out of every list entries outside executable segments (import entries some
   tools list) and in PLT sections;
 - counts a function when its entry address is a true entry.
@@ -114,6 +117,11 @@ requires every section to agree, subtracts it, and notes it in the list's first 
 Imported functions have no header in the export, so they are not listed; the scorer
 leaves them out anyway.
 
+If analysis does not finish in `TIMEOUT` (1800) seconds, or Binary Ninja exits after
+opening the binary, the exporter writes a list holding only `# failed: ...`: the binary
+counts as one where Binary Ninja found nothing. Failures of the automation itself (a
+window that does not come up, an export that cannot be read) write no list.
+
 Checked on Arch with Binary Ninja Free 6.0.10905: `/usr/bin/true` (PIE, 94 functions,
 the same set as Binary Ninja's Symbols list without imports), `git` (5 MB PIE, 5397
 functions, 375 s), a static gcc build and a MinGW PE file (addresses match their symbol
@@ -121,6 +129,49 @@ tables). Expect 1 to 6 minutes per binary.
 
 ```sh
 tools/measure/bn-export.sh ~/corpus/bin     # JOBS=8 TIMEOUT=1800 IDLE=10
+```
+
+## Ghidra
+
+`tools/measure/ghidra-export.sh` runs Ghidra's `analyzeHeadless` on each binary, several
+at once:
+
+1. Import into a throwaway project and run Ghidra's default auto-analysis, nothing
+   turned on or off (the Aggressive Instruction Finder stays off, as Ghidra ships it),
+   with at most `TIMEOUT` (1800) seconds of analysis.
+2. `tools/measure/ghidra/ExportFunctions.java` (a post-script) writes Ghidra's version,
+   the loaded memory blocks and every function's entry. Imported functions (external,
+   or in the artificial EXTERNAL block Ghidra's ELF loader adds) are left out; PLT
+   thunks are kept and the scorer drops them, as for every tool.
+3. `tools/measure/ghidra-list.py` subtracts Ghidra's load offset (0x100000 for a
+   position-independent ELF), worked out and checked the same way as for Binary Ninja,
+   and writes `<binary>.ghidra.txt`.
+
+Each Ghidra runs with an empty home directory and without `DEBUGINFOD_URLS` or
+`DEBUGINFOD_CLIENT_CACHE`. Ghidra's DWARF analysis otherwise looks up a stripped
+binary's debug file by its build ID and loads every function from it: on Arch, with
+`/usr/bin/true` in the local debuginfod cache, Ghidra "found" 95 functions this way and
+39 on its own. If Ghidra still reports loading an external debug file, the binary gets
+no list.
+
+If analysis does not finish in time, the post-script writes nothing and the exporter
+writes a list holding only `# failed: ...`, so the binary counts as one where Ghidra
+found nothing, never as a partial list.
+
+Checked on Arch with Ghidra 12.2 (Arch's build; the server uses the official release):
+`/usr/bin/true` (PIE, 39 functions in 16 s; Ghidra misses `main` because `true` calls
+`__libc_start_main` through the GOT, not a PLT stub), `git` (5 MB PIE, 3698 functions
+in 1429 s, against Binary Ninja's 5397 in 375 s), and, to check the addresses, two
+unstripped files: a static gcc build (1068 of Ghidra's 1089 entries at symbol addresses,
+37 s) and a MinGW PE file (all 94 at symbol addresses). Ghidra's analysis uses about
+one core per binary; at 24 minutes for `git`, the largest corpus binaries may reach the
+1800-second limit.
+
+`setup-ubuntu.sh` installs Java 25 and the official Ghidra 12.2 release, checked against
+its SHA-256.
+
+```sh
+tools/measure/ghidra-export.sh ~/corpus/bin   # JOBS=8 TIMEOUT=1800 MAXMEM=8G
 ```
 
 ## Running it
@@ -131,6 +182,8 @@ On an Ubuntu 24.04 server (`c7i.8xlarge`, 32 vCPU and 64 GB, 100 GB disk was the
 git clone https://github.com/fulgurite-sec/fulgurite && cd fulgurite
 tools/measure/setup-ubuntu.sh && . ~/.cargo/env
 tools/measure/corpus.sh ~/corpus                         # builds and true lists
+tools/measure/bn-export.sh ~/corpus/bin                  # Binary Ninja Free lists
+tools/measure/ghidra-export.sh ~/corpus/bin              # Ghidra lists
 cargo run --release -p xtask -- measure ~/corpus         # ~/corpus/results.md
 ```
 

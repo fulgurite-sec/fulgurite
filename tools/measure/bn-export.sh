@@ -30,10 +30,17 @@
 #   FORCE=1                                export again even if <binary>.bn.txt exists
 #   BN_ONBOARDING=2                        first-run screen version to mark as seen
 #
-# Needs Xvfb, xdotool, python3 and llvm-objdump. Binaries that time out or fail
-# are listed in bn-export-failed.txt, with a screenshot (bn-export-<dir>-<name>.png)
-# when ImageMagick is installed. Run it again to retry them; finished binaries
-# are skipped.
+# Needs Xvfb, xdotool, python3 and llvm-objdump.
+#
+# When Binary Ninja itself fails on a binary (analysis does not finish in
+# TIMEOUT, or Binary Ninja exits after opening it), <binary>.bn.txt holds only
+# "# failed: <reason>": the scorer counts that binary as found by Binary Ninja
+# with no functions, never as a partial list. When the failure is on this side
+# (Binary Ninja does not start, a window or dialog does not come up, the export
+# cannot be read), no list is written and the scorer leaves the binary out of
+# Binary Ninja's totals. Either way the binary is listed in bn-export-failed.txt,
+# with a screenshot (bn-export-<dir>-<name>.png) when ImageMagick is installed.
+# Run it again to retry failed binaries; finished ones are skipped.
 #
 # Binary Ninja runs with its default analysis settings and with crash reporting
 # off (BN_DISABLE_CRASH_REPORTING). Its own settings directory is never touched.
@@ -149,11 +156,11 @@ wait_file() {
 
 # Exports one binary on screen $1.
 export_one() {
-    local display=$1 bin=$2 name pid w main out tmp home start version
+    local display=$1 bin=$2 name pid w main out tmp home start version=
     name=$(basename "$(dirname "$bin")")-$(basename "$bin")
     log() { echo "[$name] $*"; }
     out=$bin.bn.txt
-    if [ -s "$out" ] && [ -z "${FORCE:-}" ]; then
+    if [ -s "$out" ] && ! grep -q '^# failed:' "$out" && [ -z "${FORCE:-}" ]; then
         return 0
     fi
     rm -f "$out"
@@ -169,6 +176,22 @@ export_one() {
     HOME=$home XDG_CONFIG_HOME=$home/.config BN_DISABLE_CRASH_REPORTING=1 \
         QT_QPA_PLATFORM=xcb "$bn" "$bin" >"$home/bn.log" 2>&1 &
     pid=$!
+    # Binary Ninja's own failure: a list that says so, which the scorer counts as
+    # a miss.
+    miss() {
+        printf '# binja Binary Ninja Free %s, linear-view export\n# failed: %s\n' \
+            "$version" "$*" > "$out"
+        fail "$@"
+    }
+    # Once the binary is open, Binary Ninja exiting by itself is its own failure.
+    open_fail() {
+        if kill -0 "$pid" 2>/dev/null; then
+            fail "$@"
+        else
+            miss "Binary Ninja exited ($*)"
+        fi
+    }
+    # A failure on this side: no list.
     fail() {
         log "failed: $*"
         if command -v magick >/dev/null; then
@@ -195,15 +218,22 @@ export_one() {
         { fail "no main window"; return 1; }
     version=$(xdotool getwindowname "$main" | sed 's/.*Binary Ninja Free //')
     log "opened (Binary Ninja Free $version), analysing"
-    wait_idle "$pid" "$idle" "$((timeout - (SECONDS - start)))" || { fail "analysis did not finish"; return 1; }
+    if ! wait_idle "$pid" "$idle" "$((timeout - (SECONDS - start)))"; then
+        if kill -0 "$pid" 2>/dev/null; then
+            miss "analysis did not finish in $timeout s"
+        else
+            miss "Binary Ninja exited during analysis"
+        fi
+        return 1
+    fi
     log "analysis done after $((SECONDS - start)) s, exporting"
-    palette "$main" "disassembly" || { fail "palette"; return 1; }
-    palette "$main" "export linear view" || { fail "palette"; return 1; }
-    w=$(wait_window "$pid" '^Export linear view' 30) || { fail "no export dialog"; return 1; }
+    palette "$main" "disassembly" || { open_fail "palette"; return 1; }
+    palette "$main" "export linear view" || { open_fail "palette"; return 1; }
+    w=$(wait_window "$pid" '^Export linear view' 30) || { open_fail "no export dialog"; return 1; }
     xdotool windowfocus --sync "$w" key ctrl+a 2>/dev/null
     xdotool type --delay 5 -- "$tmp"
     xdotool key Return
-    wait_file "$tmp" "$((timeout - (SECONDS - start)))" || { fail "export not written"; return 1; }
+    wait_file "$tmp" "$((timeout - (SECONDS - start)))" || { open_fail "export not written"; return 1; }
     # The dialog closes when the file is written; give it a moment.
     sleep 2
     if ! python3 "$here/bn-linear.py" "$tmp" "$bin" "$version" > "$out.part"; then
