@@ -9,6 +9,8 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25066194.svg)](https://doi.org/10.5281/zenodo.25066194)
 
+[![Preprint DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25317273.svg)](https://doi.org/10.5281/zenodo.25317273)
+
 **A disassembler and decompiler whose guesses are visible, explainable and reversible.**
 
 *fulgurite* (n.): natural glass formed when lightning strikes sand, recording the exact path of the strike. *Lightning, frozen in glass.*
