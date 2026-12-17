@@ -174,3 +174,5 @@ If you use or refer to Fulgurite, please cite it as described in
 Every release is archived on Zenodo: [10.5281/zenodo.25066194](https://doi.org/10.5281/zenodo.25066194)
 names all versions and always resolves to the latest;
 [10.5281/zenodo.25066195](https://doi.org/10.5281/zenodo.25066195) is 0.1.0 exactly.
+
+\#### Paper If you reference Fulgurite's architecture or benchmark methodology, please cite the preprint: &gt; Khan, M. N. R. (2026). \*Fulgurite: Visible, Explainable, and Reversible Binary Analysis\*. Zenodo. https://doi.org/10.5281/zenodo.25317273 \`\`\`bibtex @article{khan2026fulgurite, author = {Khan, MD Naved Raja}, title = {Fulgurite: Visible, Explainable, and Reversible Binary Analysis}, year = {2026}, month = dec, publisher = {Zenodo}, doi = {10.5281/zenodo.25317273}, url = {https://doi.org/10.5281/zenodo.25317273} }
