@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Preprint citation (2026-12-23)
+
+- The README's citing section cites the preprint that evaluates 0.1.0 (Zenodo,
+  10.5281/zenodo.25551859), with a BibTeX entry; it replaces a paragraph that had lost
+  its Markdown formatting and cited the earlier draft.
+- `CITATION.cff` lists the preprint under `references`; "Cite this repository" still
+  cites the software.
+
 ### DOI (2026-12-11)
 
 - 0.1.0 is archived on Zenodo. `CITATION.cff` and the README give the concept DOI

@@ -175,4 +175,26 @@ Every release is archived on Zenodo: [10.5281/zenodo.25066194](https://doi.org/1
 names all versions and always resolves to the latest;
 [10.5281/zenodo.25066195](https://doi.org/10.5281/zenodo.25066195) is 0.1.0 exactly.
 
-\#### Paper If you reference Fulgurite's architecture or benchmark methodology, please cite the preprint: &gt; Khan, M. N. R. (2026). \*Fulgurite: Visible, Explainable, and Reversible Binary Analysis\*. Zenodo. https://doi.org/10.5281/zenodo.25317273 \`\`\`bibtex @article{khan2026fulgurite, author = {Khan, MD Naved Raja}, title = {Fulgurite: Visible, Explainable, and Reversible Binary Analysis}, year = {2026}, month = dec, publisher = {Zenodo}, doi = {10.5281/zenodo.25317273}, url = {https://doi.org/10.5281/zenodo.25317273} }
+### Paper
+
+If you refer to how Fulgurite recovers functions or to its benchmark, please cite the
+preprint, which evaluates 0.1.0 on 4,154 stripped binaries:
+
+> Khan, M. N. R. (2026). *Fulgurite: Evidence-Backed, Reversible Function-Boundary
+> Recovery and Incremental Fact Management* (v2). Zenodo.
+> https://doi.org/10.5281/zenodo.25551859
+
+```bibtex
+@misc{khan2026fulgurite,
+  author    = {Khan, MD Naved Raja},
+  title     = {Fulgurite: Evidence-Backed, Reversible Function-Boundary Recovery
+               and Incremental Fact Management},
+  year      = {2026},
+  month     = dec,
+  publisher = {Zenodo},
+  version   = {v2},
+  note      = {Preprint},
+  doi       = {10.5281/zenodo.25551859},
+  url       = {https://doi.org/10.5281/zenodo.25551859}
+}
+```
