@@ -9,7 +9,7 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25066194.svg)](https://doi.org/10.5281/zenodo.25066194)
 
-[![Preprint DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25317273.svg)](https://doi.org/10.5281/zenodo.25317273)
+[![Preprint DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25551859.svg)](https://doi.org/10.5281/zenodo.25551859)
 
 **A disassembler and decompiler whose guesses are visible, explainable and reversible.**
 
