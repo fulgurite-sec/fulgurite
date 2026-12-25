@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### PE unwind ranges, dispatch tables and 32-bit switch tracking (2026-12-26)
+
+- `fg-analysis::cfg`: `unwind_ranges` now includes PE `.pdata` (`ExceptionTable` and
+  `ExceptionFragment`) alongside ELF `.eh_frame`, preventing `cfg.pointers` from promoting
+  internal labels (such as computed-goto dispatch tables) inside PE64 functions, enabling
+  PE range-exit tail-call detection, and recording PE exception fragments.
+- `fg-analysis::cfg`: splits `cfg.pointers` into code-computed addresses (`lea`,
+  `adrp+add`, fixed-address immediates) before load-time `RELATIVE` relocations, so
+  `_start` → `main` and the reachable call graph settle before relocated pointer tables
+  are scanned.
+- `fg-analysis::cfg`: detects unresolved intra-function pointer dispatch tables
+  (computed-goto VM tables and unresolved relocated switch tables) referenced by indexed
+  indirect jumps (`jmp [base + idx * word]`), verifying handlers against the owning
+  function so dispatch labels are kept inside the function and calls from handlers are
+  recovered while `no-return` stays conservative (`unresolved = true`).
+- `fg-ir`, `fg-arch-x86`, `fg-analysis::track`: adds `Effect::Store` for stack-frame
+  spills (`[rsp/rbp + disp]`) and tracks frame-slot spills/reloads in `Tracker` so
+  32-bit register-spilled switch bounds survive reload (cleared on calls or non-tracked
+  memory writes).
+- `fg-analysis`: `examples/recall` and `tests/cfg.rs` now strip PE COFF symbols
+  (`SymbolTable::Coff`) alongside ELF `.symtab` and exclude `.iplt*` sections.
+
 ### Preprint citation (2026-12-23)
 
 - The README's citing section cites the preprint that evaluates 0.1.0 (Zenodo,

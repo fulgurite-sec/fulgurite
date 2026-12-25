@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 pub const MAX_ENTRIES: u64 = 1 << 12;
 
 /// A value as an expression over the registers at the path's start.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sym {
     /// A constant.
     Const(u64),
@@ -202,6 +202,102 @@ impl Sym {
             _ => None,
         }
     }
+
+    /// If this target expression is an indexed pointer-table load
+    /// `*(base + index * word_bytes)` (with `word_bytes` in `{4, 8}`), returns
+    /// the constant table base address.
+    pub fn indexed_table_base(&self, word_bytes: u8) -> Option<u64> {
+        let shift = word_bytes.trailing_zeros() as u8;
+        let inner = match self {
+            Sym::Low(a, b) if *b >= word_bytes * 8 => a.as_ref(),
+            a => a,
+        };
+        let Sym::Load {
+            addr,
+            bytes,
+            signed: false,
+        } = inner
+        else {
+            return None;
+        };
+        if *bytes != word_bytes {
+            return None;
+        }
+        let addr = match addr.as_ref() {
+            Sym::Low(a, b) if *b >= word_bytes * 8 => a.as_ref(),
+            a => a,
+        };
+        let (base_sym, disp) = split_const_offset(addr);
+        let scaled = matches!(
+            base_sym,
+            Sym::Shl(idx, s) if *s == shift && !idx.known_but(&Sym::Const(0))
+        );
+        (scaled && disp != 0).then_some(disp as u64)
+    }
+
+    /// If this target expression is an indexed pointer-table load
+    /// `*(reg + index * word_bytes)` where `reg` is an initial register,
+    /// returns that base register (used to recognise threaded-dispatch loops
+    /// whose handlers share the table base in a callee-saved register).
+    pub fn indexed_table_reg(&self, word_bytes: u8) -> Option<Reg> {
+        let shift = word_bytes.trailing_zeros() as u8;
+        let inner = match self {
+            Sym::Low(a, b) if *b >= word_bytes * 8 => a.as_ref(),
+            a => a,
+        };
+        let Sym::Load {
+            addr,
+            bytes,
+            signed: false,
+        } = inner
+        else {
+            return None;
+        };
+        if *bytes != word_bytes {
+            return None;
+        }
+        let addr = match addr.as_ref() {
+            Sym::Low(a, b) if *b >= word_bytes * 8 => a.as_ref(),
+            a => a,
+        };
+        let Sym::Add(a, b) = addr else {
+            return None;
+        };
+        let is_scaled = |s: &Sym| matches!(s, Sym::Shl(idx, sh) if *sh == shift && !idx.known_but(&Sym::Const(0)));
+        let base_reg = |s: &Sym| match s {
+            Sym::Init(r) => Some(*r),
+            Sym::Low(inner, bits) if *bits >= word_bytes * 8 => match inner.as_ref() {
+                Sym::Init(r) => Some(*r),
+                _ => None,
+            },
+            _ => None,
+        };
+        if is_scaled(a) {
+            base_reg(b)
+        } else if is_scaled(b) {
+            base_reg(a)
+        } else {
+            None
+        }
+    }
+}
+
+/// Splits `a + const` into `(a, const)` (with `0` when there is no constant).
+fn split_const_offset(s: &Sym) -> (&Sym, i64) {
+    match s {
+        Sym::Add(a, b) => match (a.as_ref(), b.as_ref()) {
+            (_, Sym::Const(c)) => {
+                let (base, d) = split_const_offset(a);
+                (base, d.wrapping_add(*c as i64))
+            }
+            (Sym::Const(c), _) => {
+                let (base, d) = split_const_offset(b);
+                (base, d.wrapping_add(*c as i64))
+            }
+            _ => (s, 0),
+        },
+        _ => (s, 0),
+    }
 }
 
 /// What is known of a register on every path into a block.
@@ -257,6 +353,8 @@ pub struct Table {
 #[derive(Debug)]
 pub struct Tracker {
     regs: BTreeMap<Reg, Sym>,
+    /// Stack-frame slots written on the path: `(address, bytes) -> value`.
+    slots: BTreeMap<(Sym, u8), Sym>,
     /// The operands of the last compare.
     flags: Option<(Sym, Sym)>,
     /// True once an instruction may have written any register.
@@ -281,6 +379,7 @@ impl Tracker {
     pub fn new(addr_bits: u8) -> Tracker {
         Tracker {
             regs: BTreeMap::new(),
+            slots: BTreeMap::new(),
             flags: None,
             clobbered: false,
             unknowns: 0,
@@ -394,11 +493,22 @@ impl Tracker {
                 addr,
                 bytes,
                 signed,
-            } => Sym::Load {
-                addr: Box::new(self.addr(&addr)),
-                bytes,
-                signed,
-            },
+            } => {
+                let a = self.addr(&addr);
+                if let Some(v) = self.slots.get(&(a.clone(), bytes)).cloned() {
+                    if signed {
+                        sext(v, bytes * 8)
+                    } else {
+                        low(v, bytes * 8)
+                    }
+                } else {
+                    Sym::Load {
+                        addr: Box::new(a),
+                        bytes,
+                        signed,
+                    }
+                }
+            }
         }
     }
 
@@ -428,6 +538,15 @@ impl Tracker {
                 };
                 self.write(*dst, v);
                 self.wrapped(dst.reg);
+            }
+            Effect::Store { addr, bytes, src } => {
+                let a = self.addr(addr);
+                let v = match src {
+                    Value::Imm { .. } if self.forget_integers => self.fresh(),
+                    _ => low(self.value(src), bytes * 8),
+                };
+                self.invalidate_overlapping_slots(&a, *bytes);
+                self.slots.insert((a, *bytes), v);
             }
             Effect::Binary {
                 op,
@@ -493,6 +612,7 @@ impl Tracker {
             Effect::Other { writes, all, flags } => {
                 if *all {
                     self.regs.clear();
+                    self.slots.clear();
                     self.clobbered = true;
                 }
                 for &r in writes {
@@ -507,6 +627,7 @@ impl Tracker {
             Effect::Jump { .. } => {}
             _ => {
                 self.regs.clear();
+                self.slots.clear();
                 self.clobbered = true;
                 self.flags = None;
             }
@@ -550,10 +671,30 @@ impl Tracker {
             .collect()
     }
 
+    /// Forgets all tracked stack-frame slots (called on any non-tracked memory
+    /// write that might alias the stack).
+    pub fn clobber_memory(&mut self) {
+        self.slots.clear();
+    }
+
+    fn invalidate_overlapping_slots(&mut self, addr: &Sym, bytes: u8) {
+        let (base, disp) = split_const_offset(addr);
+        let end = disp.saturating_add(i64::from(bytes));
+        self.slots.retain(|(k, kb), _| {
+            let (kb_sym, kd) = split_const_offset(k);
+            if kb_sym != base {
+                return false;
+            }
+            let ke = kd.saturating_add(i64::from(*kb));
+            ke <= disp || end <= kd
+        });
+    }
+
     /// A call: every register but `kept` (the callee-saved ones) and the
     /// flags may change.
     pub fn call(&mut self, kept: &[Reg]) {
         self.deferred = None;
+        self.slots.clear();
         let keep: Vec<(Reg, Sym)> = kept.iter().map(|&r| (r, self.read(r))).collect();
         self.regs.clear();
         self.regs.extend(keep);
@@ -978,5 +1119,152 @@ mod tests {
                 .len(),
             8
         );
+    }
+
+    #[test]
+    fn a_stack_slot_spill_and_reload_keeps_the_bound_until_clobbered() {
+        // 32-bit x86 spill/reload:
+        // mov [ebp - 0x14], eax; cmp eax, 3; ja; mov eax, 99;
+        // mov ecx, [ebp - 0x14]; jmp [4*ecx + 0x2000]
+        const RBP: Reg = Reg(5);
+        const RCX: Reg = Reg(1);
+        let slot = Addr {
+            base: Some(RBP),
+            index: None,
+            disp: -0x14,
+        };
+        let run = |clobber_mem: bool, overlap_store: bool| {
+            let mut t = Tracker::new(32);
+            t.step(
+                Va(1),
+                &Effect::Store {
+                    addr: slot,
+                    bytes: 4,
+                    src: r(RAX, 32),
+                },
+                None,
+            );
+            t.step(
+                Va(2),
+                &Effect::Compare {
+                    a: r(RAX, 32),
+                    b: Value::Imm { value: 3 },
+                },
+                None,
+            );
+            t.step(Va(3), &Effect::Branch { cond: Cond::Above }, Some(false));
+            // Clobber eax so the jump must rely on the reloaded stack slot.
+            t.step(
+                Va(4),
+                &Effect::Move {
+                    dst: p(RAX, 32),
+                    src: Value::Imm { value: 99 },
+                },
+                None,
+            );
+            if clobber_mem {
+                t.clobber_memory();
+            }
+            if overlap_store {
+                t.step(
+                    Va(5),
+                    &Effect::Store {
+                        addr: Addr {
+                            base: Some(RBP),
+                            index: None,
+                            disp: -0x12,
+                        },
+                        bytes: 4,
+                        src: Value::Imm { value: 0 },
+                    },
+                    None,
+                );
+            }
+            t.step(
+                Va(6),
+                &Effect::Move {
+                    dst: p(RCX, 32),
+                    src: Value::Load {
+                        addr: slot,
+                        bytes: 4,
+                        signed: false,
+                    },
+                },
+                None,
+            );
+            let target = t.value(&Value::Load {
+                addr: Addr {
+                    base: None,
+                    index: Some(Index {
+                        reg: p(RCX, 32),
+                        signed: false,
+                        shift: 2,
+                    }),
+                    disp: 0x2000,
+                },
+                bytes: 4,
+                signed: false,
+            });
+            let mem: Vec<u8> = [0x401000u32, 0x401010, 0x401020, 0x401030]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            t.table(&target, &reader(mem)).map(|tb| tb.targets)
+        };
+        assert_eq!(
+            run(false, false),
+            Some(vec![0x401000, 0x401010, 0x401020, 0x401030])
+        );
+        assert_eq!(run(true, false), None);
+        assert_eq!(run(false, true), None);
+    }
+
+    #[test]
+    fn indexed_table_base_and_reg_match_pointer_tables_only() {
+        let mut t64 = Tracker::new(64);
+        let scaled64 = t64.value(&Value::Load {
+            addr: Addr {
+                base: None,
+                index: Some(Index {
+                    reg: p(RAX, 64),
+                    signed: false,
+                    shift: 3,
+                }),
+                disp: 0x3d80,
+            },
+            bytes: 8,
+            signed: false,
+        });
+        assert_eq!(scaled64.indexed_table_base(8), Some(0x3d80));
+        assert_eq!(scaled64.indexed_table_base(4), None);
+
+        let reg_based = t64.value(&Value::Load {
+            addr: Addr {
+                base: Some(RDX),
+                index: Some(Index {
+                    reg: p(RAX, 64),
+                    signed: false,
+                    shift: 3,
+                }),
+                disp: 0,
+            },
+            bytes: 8,
+            signed: false,
+        });
+        assert_eq!(reg_based.indexed_table_base(8), None);
+        assert_eq!(reg_based.indexed_table_reg(8), Some(RDX));
+
+        // An unindexed global pointer load (`jmp [0x406070]`) is not a table.
+        let unindexed = t64.value(&Value::Load {
+            addr: Addr {
+                base: None,
+                index: None,
+                disp: 0x406070,
+            },
+            bytes: 8,
+            signed: false,
+        });
+        assert_eq!(unindexed.indexed_table_base(8), None);
+        assert_eq!(unindexed.indexed_table_reg(8), None);
     }
 }

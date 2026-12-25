@@ -41,10 +41,14 @@ fn main() {
             .iter()
             .map(|s| (s.va.0, s.name.clone()))
             .collect();
-        // What `strip` removes: the static symbol table. Exports stay, since a
-        // shared library cannot work without them.
-        bin.symbols
-            .retain(|s| s.table != fg_loader::SymbolTable::Static);
+        // What `strip` removes: the static symbol table (ELF `.symtab`, PE COFF).
+        // Exports stay, since a shared library cannot work without them.
+        bin.symbols.retain(|s| {
+            !matches!(
+                s.table,
+                fg_loader::SymbolTable::Static | fg_loader::SymbolTable::Coff
+            )
+        });
         let (arch, mode): (&dyn Arch, Mode) = match bin.arch {
             fg_core::ArchId::Aarch64 => (&fg_arch_arm64::ARM64, Mode::Native),
             id => (
@@ -65,7 +69,7 @@ fn main() {
         let plt: Vec<(u64, u64)> = bin
             .sections
             .iter()
-            .filter(|s| s.name.starts_with(".plt"))
+            .filter(|s| s.name.starts_with(".plt") || s.name.starts_with(".iplt"))
             .filter_map(|s| s.va.map(|v| (v.0, v.0 + s.size)))
             .collect();
         let extra: Vec<u64> = found
