@@ -167,6 +167,9 @@ pub(crate) struct Image<'a> {
     /// What `RELATIVE` relocations with an explicit addend write: address →
     /// value.
     reloc_values: BTreeMap<u64, u64>,
+    /// Every load-time `RELATIVE` relocation's target address (explicit addend
+    /// on ELF `RELA`, stored pointer on ELF `REL`/`RELR` and PE base relocs).
+    reloc_ptrs: BTreeMap<u64, u64>,
     /// `PT_GNU_RELRO` ranges: writable while relocations apply, read-only after.
     relro: Vec<(u64, u64)>,
     /// Bytes of the segments that are not executable, by address.
@@ -273,6 +276,19 @@ impl<'a> Image<'a> {
             .filter(|r| r.kind == fg_loader::RelocKind::Relative)
             .filter_map(|r| Some((r.va?.0, r.addend? as u64)))
             .collect();
+        let reloc_ptrs = bin
+            .relocations
+            .iter()
+            .filter(|r| r.applied_at_load)
+            .filter(|r| r.kind == fg_loader::RelocKind::Relative)
+            .filter_map(|r| {
+                let target = r
+                    .addend
+                    .map(|a| a as u64)
+                    .or_else(|| r.stored_value.as_ref().map(|v| v.value))?;
+                Some((r.va?.0, target))
+            })
+            .collect();
         let relro = bin
             .elf()
             .map(|e| {
@@ -371,6 +387,7 @@ impl<'a> Image<'a> {
             relocated,
             reloc_sites,
             reloc_values,
+            reloc_ptrs,
             relro,
             data,
             windows: bin.format == fg_loader::Format::Pe,
@@ -513,6 +530,7 @@ pub fn recover(
         .filter_map(|s| s.va.map(|v| (v.0, v.0.saturating_add(s.size))))
         .collect();
     let mut cfg = Cfg::default();
+    let empty_dispatch: BTreeMap<Va, Vec<Va>> = BTreeMap::new();
     for round in 1..=MAX_ROUNDS {
         cfg.rounds = round;
         let entries = accepted_functions(store);
@@ -523,10 +541,43 @@ pub fn recover(
             .map(|&e| {
                 (
                     e,
-                    build(&image, arch, mode, e, &entries, &noret, &cfg.tables),
+                    build(
+                        &image,
+                        arch,
+                        mode,
+                        e,
+                        &entries,
+                        &noret,
+                        &cfg.tables,
+                        &empty_dispatch,
+                    ),
                 )
             })
             .collect();
+        let dispatch = dispatch_tables(&image, arch, mode, &cfg, &entries, &noret);
+        if !dispatch.is_empty() {
+            let affected: BTreeSet<Va> = cfg
+                .functions
+                .iter()
+                .filter(|(_, f)| f.blocks.values().any(|b| dispatch.contains_key(&b.last)))
+                .map(|(&e, _)| e)
+                .collect();
+            for e in affected {
+                cfg.functions.insert(
+                    e,
+                    build(
+                        &image,
+                        arch,
+                        mode,
+                        e,
+                        &entries,
+                        &noret,
+                        &cfg.tables,
+                        &dispatch,
+                    ),
+                );
+            }
+        }
         cfg.no_return = noret.keys().copied().collect();
 
         // Each stage runs only once the ones before it find nothing, so that
@@ -549,7 +600,18 @@ pub fn recover(
             new_facts = fde_facts(&image, arch, mode, &cfg, &entries, &noret, &plt, store);
         }
         if new_facts.is_empty() {
-            new_facts = pointer_facts(bin, &image, arch, &cfg, &entries, store, false);
+            new_facts = pointer_facts(bin, &image, arch, &cfg, &entries, store, PointerStage::Code);
+        }
+        if new_facts.is_empty() {
+            new_facts = pointer_facts(
+                bin,
+                &image,
+                arch,
+                &cfg,
+                &entries,
+                store,
+                PointerStage::Relocs,
+            );
         }
         if new_facts.is_empty() {
             new_facts = tail_call_facts(&image, arch, &cfg, &entries, store);
@@ -559,7 +621,15 @@ pub fn recover(
         // table that can be read has been, so its entries are inside a
         // function and not taken for functions.
         if new_facts.is_empty() {
-            new_facts = pointer_facts(bin, &image, arch, &cfg, &entries, store, true);
+            new_facts = pointer_facts(
+                bin,
+                &image,
+                arch,
+                &cfg,
+                &entries,
+                store,
+                PointerStage::DataWords,
+            );
         }
         if new_facts.is_empty() {
             break;
@@ -643,6 +713,7 @@ fn depth(store: &FactStore, id: FactId) -> u32 {
 }
 
 /// Decodes one function by following its control flow.
+#[allow(clippy::too_many_arguments)]
 fn build(
     image: &Image<'_>,
     arch: &dyn Arch,
@@ -651,6 +722,7 @@ fn build(
     entries: &BTreeMap<Va, (FactId, u32)>,
     noret: &BTreeMap<Va, FactId>,
     tables: &BTreeMap<Va, Vec<Va>>,
+    dispatch: &BTreeMap<Va, Vec<Va>>,
 ) -> Function {
     let mut f = Function::default();
     let pairs = arch.address_pairs();
@@ -863,7 +935,19 @@ fn build(
                                     push(t, k, &mut work);
                                 }
                             }
-                            None => block.unresolved = true,
+                            None => {
+                                block.unresolved = true;
+                                if let Some(targets) = dispatch.get(&va) {
+                                    for &t in targets {
+                                        let k = if t != entry && entries.contains_key(&t) {
+                                            EdgeKind::TailCall
+                                        } else {
+                                            EdgeKind::Indirect
+                                        };
+                                        push(t, k, &mut work);
+                                    }
+                                }
+                            }
                         },
                     }
                     break;
@@ -936,9 +1020,9 @@ fn never_returns(
         store.get(id).is_some_and(|fact| {
             let p = fact.provenance();
             p.pass != PASS_CALLS || p.insns.iter().any(|&site| !inside(site))
-        }) || fde_ranges(store)
+        }) || unwind_ranges(store)
             .iter()
-            .any(|&(s, _, _, mid, _)| s == t && !mid)
+            .any(|&(s, _, _, mid, _, _)| s == t && !mid)
     };
     let calls_itself = f.calls.iter().any(|&(_, t)| {
         t != entry
@@ -1074,7 +1158,20 @@ fn no_return_facts(
             .map(|(&e, _)| e)
             .collect();
         for &e in &pending {
-            rebuilt.insert(e, build(image, arch, mode, e, entries, &known, &cfg.tables));
+            let empty_dispatch = BTreeMap::new();
+            rebuilt.insert(
+                e,
+                build(
+                    image,
+                    arch,
+                    mode,
+                    e,
+                    entries,
+                    &known,
+                    &cfg.tables,
+                    &empty_dispatch,
+                ),
+            );
         }
     }
     out
@@ -1285,7 +1382,17 @@ fn jump_table_facts(
             // into the path past the bound check would bypass it.
             let mut tentative = cfg.tables.clone();
             tentative.insert(b.last, distinct(&table.targets).into_iter().collect());
-            let with_cases = build(image, arch, mode, fentry, entries, noret, &tentative);
+            let empty_dispatch = BTreeMap::new();
+            let with_cases = build(
+                image,
+                arch,
+                mode,
+                fentry,
+                entries,
+                noret,
+                &tentative,
+                &empty_dispatch,
+            );
             let again = block_ending_at(&with_cases, b.last).and_then(|s| {
                 read_table(&code, &with_cases, fentry, &predecessors(&with_cases), s)
             });
@@ -1544,6 +1651,13 @@ fn follow(
             if insn.flow.is_call() {
                 code.call(&mut t, &insn);
             } else {
+                if !matches!(e, Effect::Store { .. })
+                    && insn.mem.as_ref().is_some_and(|m| {
+                        matches!(m.access, fg_ir::Access::Write | fg_ir::Access::ReadWrite)
+                    })
+                {
+                    t.clobber_memory();
+                }
                 t.step(va, &e, taken);
             }
             va = insn.end();
@@ -1634,12 +1748,15 @@ fn reached_blocks(cfg: &Cfg) -> BTreeMap<Va, Va> {
     out
 }
 
-/// Accepted FDE code ranges (`IsCode` facts with FDE evidence from the seed
-/// pass): (start, end, fact, starts mid-frame, signal trampoline).
-fn fde_ranges(store: &FactStore) -> Vec<(Va, Va, FactId, bool, bool)> {
-    let table = fg_loader::SeedKind::UnwindTable.meaning();
-    let fragment = fg_loader::SeedKind::UnwindFragment.meaning();
-    let signal = fg_loader::SeedKind::UnwindSignal.meaning();
+/// Accepted unwind code ranges (`IsCode` facts with ELF `.eh_frame` or PE
+/// `.pdata` evidence from the seed pass):
+/// (start, end, fact, starts mid-frame, signal trampoline, is ELF `.eh_frame`).
+fn unwind_ranges(store: &FactStore) -> Vec<(Va, Va, FactId, bool, bool, bool)> {
+    let eh_table = fg_loader::SeedKind::UnwindTable.meaning();
+    let eh_fragment = fg_loader::SeedKind::UnwindFragment.meaning();
+    let eh_signal = fg_loader::SeedKind::UnwindSignal.meaning();
+    let pe_table = fg_loader::SeedKind::ExceptionTable.meaning();
+    let pe_fragment = fg_loader::SeedKind::ExceptionFragment.meaning();
     store
         .slots()
         .filter_map(|slot| {
@@ -1654,9 +1771,13 @@ fn fde_ranges(store: &FactStore) -> Vec<(Va, Va, FactId, bool, bool)> {
                 .filter(|f| f.provenance().pass == crate::seeds::PASS)
                 .flat_map(|f| f.evidence().iter().map(|e| e.evidence.text.as_str()))
                 .collect();
-            let mid = texts.contains(&fragment);
-            let sig = texts.contains(&signal);
-            (mid || sig || texts.contains(&table)).then_some((start, end, id, mid, sig))
+            let eh_mid = texts.contains(&eh_fragment);
+            let sig = texts.contains(&eh_signal);
+            let eh = eh_mid || sig || texts.contains(&eh_table);
+            let pe_mid = texts.contains(&pe_fragment);
+            let pe = pe_mid || texts.contains(&pe_table);
+            let mid = eh_mid || pe_mid;
+            (eh || pe).then_some((start, end, id, mid, sig, eh))
         })
         .collect()
 }
@@ -1685,10 +1806,11 @@ fn fde_facts(
 ) -> Vec<Fact> {
     // (range start, range end, fact, padding skipped, first instruction)
     let mut candidates = Vec::new();
-    for (start, end, id, mid_frame, signal) in fde_ranges(store) {
-        // A range that starts mid-frame is part of another function; a whole
-        // PLT section is stubs.
-        if mid_frame || plt.contains(&(start.0, end.0)) {
+    for (start, end, id, mid_frame, signal, is_eh_frame) in unwind_ranges(store) {
+        // Only ELF `.eh_frame` FDEs are promoted here; PE `.pdata` entries are
+        // already seeded as functions by `seeds`. A range that starts mid-frame
+        // is part of another function; a whole PLT section is stubs.
+        if !is_eh_frame || mid_frame || plt.contains(&(start.0, end.0)) {
             continue;
         }
         // Skip leading padding to the first real instruction.
@@ -1717,12 +1839,22 @@ fn fde_facts(
         }
         candidates.push((start, end, id, pad, va));
     }
+    let empty_dispatch = BTreeMap::new();
     let built: BTreeMap<Va, Function> = candidates
         .iter()
         .map(|c| {
             (
                 c.4,
-                build(image, arch, mode, c.4, entries, noret, &cfg.tables),
+                build(
+                    image,
+                    arch,
+                    mode,
+                    c.4,
+                    entries,
+                    noret,
+                    &cfg.tables,
+                    &empty_dispatch,
+                ),
             )
         })
         .collect();
@@ -1802,6 +1934,20 @@ enum PtrSource<'a> {
     Data(Va),
 }
 
+/// Which pointer source `pointer_facts` scans in this stage.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointerStage {
+    /// Addresses computed by instructions (`lea`, `adrp+add`, fixed-address
+    /// immediates). Runs before data relocations so `_start`'s reference to
+    /// `main` recovers the reachable call graph and its jump/dispatch tables
+    /// before relocated pointer tables are scanned.
+    Code,
+    /// Load-time `RELATIVE` / `IRELATIVE` relocations in data.
+    Relocs,
+    /// Unrelocated aligned words of data in a fixed-address executable.
+    DataWords,
+}
+
 /// Code addresses taken without being called: those the dynamic loader writes
 /// into data (`RELATIVE` relocations, and the resolvers `IRELATIVE` relocations
 /// call), and those instructions compute without reading memory (`lea`, as
@@ -1809,7 +1955,7 @@ enum PtrSource<'a> {
 /// no recovered function contains are functions: function pointers, vtable
 /// entries, IFUNC resolvers, callbacks. An address inside a recovered
 /// function (a computed-goto label, a landing pad), inside a split-off part,
-/// or strictly inside any FDE's range is not a function.
+/// or strictly inside any unwind range is not a function.
 fn pointer_facts(
     bin: &LoadedBinary,
     image: &Image<'_>,
@@ -1817,7 +1963,7 @@ fn pointer_facts(
     cfg: &Cfg,
     entries: &BTreeMap<Va, (FactId, u32)>,
     store: &FactStore,
-    data_words: bool,
+    stage: PointerStage,
 ) -> Vec<Fact> {
     let mut covered: Vec<(Va, Va)> = cfg
         .functions
@@ -1833,37 +1979,39 @@ fn pointer_facts(
             .take(64)
             .any(|&(s, e)| s <= va && va < e)
     };
-    let fdes = fde_ranges(store);
+    let unwinds = unwind_ranges(store);
     let align = arch.insn_alignment().max(1);
     let candidate = |t: Va| {
         t.0.is_multiple_of(align)
             && !entries.contains_key(&t)
             && image.at(t).is_some()
             && !inside(t)
-            // Inside a split-off part, or strictly inside any FDE's range: an
-            // FDE gives a function's real extent, so an address taken in its
-            // middle is a label (a computed jump in hand-written assembly), not
-            // a function. An FDE's own start was already promoted.
-            && !fdes
+            // Inside a split-off part, or strictly inside any unwind range
+            // (`.eh_frame` FDE or PE `.pdata`): an unwind entry gives a
+            // function's real extent, so an address taken in its middle is a
+            // label (a computed jump or dispatch table), not a function.
+            && !unwinds
                 .iter()
-                .any(|&(s, e, _, mid, _)| (mid && s <= t && t < e) || (s < t && t < e))
+                .any(|&(s, e, _, mid, _, _)| (mid && s <= t && t < e) || (s < t && t < e))
     };
     let mut found: BTreeMap<Va, Vec<PtrSource<'_>>> = BTreeMap::new();
-    for r in bin.relocations.iter().filter(|r| r.applied_at_load) {
-        let target = match r.kind {
-            fg_loader::RelocKind::Relative | fg_loader::RelocKind::IndirectRelative => r
-                .addend
-                .map(|a| a as u64)
-                .or_else(|| r.stored_value.as_ref().map(|v| v.value)),
-            _ => None,
-        };
-        if let Some(t) = target.map(Va).filter(|&t| candidate(t)) {
-            found.entry(t).or_default().push(PtrSource::Reloc(r));
+    if stage == PointerStage::Relocs {
+        for r in bin.relocations.iter().filter(|r| r.applied_at_load) {
+            let target = match r.kind {
+                fg_loader::RelocKind::Relative | fg_loader::RelocKind::IndirectRelative => r
+                    .addend
+                    .map(|a| a as u64)
+                    .or_else(|| r.stored_value.as_ref().map(|v| v.value)),
+                _ => None,
+            };
+            if let Some(t) = target.map(Va).filter(|&t| candidate(t)) {
+                found.entry(t).or_default().push(PtrSource::Reloc(r));
+            }
         }
     }
     // A file loaded at a fixed address keeps its pointers without relocations:
     // every aligned word of data that holds the address of clean code is one.
-    if data_words && image.fixed {
+    if stage == PointerStage::DataWords && image.fixed {
         let word = if matches!(bin.bitness, fg_core::Bitness::Bits64) {
             8
         } else {
@@ -1894,13 +2042,15 @@ fn pointer_facts(
             }
         }
     }
-    for (&fentry, f) in &cfg.functions {
-        for &(site, t) in &f.addr_refs {
-            if candidate(t) {
-                found
-                    .entry(t)
-                    .or_default()
-                    .push(PtrSource::Code(site, fentry));
+    if stage == PointerStage::Code {
+        for (&fentry, f) in &cfg.functions {
+            for &(site, t) in &f.addr_refs {
+                if candidate(t) {
+                    found
+                        .entry(t)
+                        .or_default()
+                        .push(PtrSource::Code(site, fentry));
+                }
             }
         }
     }
@@ -1979,12 +2129,12 @@ fn tail_call_facts(
     entries: &BTreeMap<Va, (FactId, u32)>,
     store: &FactStore,
 ) -> Vec<Fact> {
-    let fdes = fde_ranges(store);
-    let covering = |va: Va| fdes.iter().find(|(s, e, ..)| *s <= va && va < *e);
+    let unwinds = unwind_ranges(store);
+    let covering = |va: Va| unwinds.iter().find(|(s, e, ..)| *s <= va && va < *e);
     let mut found: BTreeMap<Va, (Va, Va, bool)> = BTreeMap::new();
     for (&fentry, f) in &cfg.functions {
         let own = covering(fentry)
-            .filter(|&&(_, _, _, mid, _)| !mid)
+            .filter(|&&(_, _, _, mid, _, _)| !mid)
             .map(|&(s, e, ..)| (s, e));
         for (&bstart, b) in &f.blocks {
             for &(t, k) in &b.succs {
@@ -2094,12 +2244,370 @@ fn only_padding(image: &Image<'_>, arch: &dyn Arch, from: Va, to: Va) -> bool {
     va == to
 }
 
-/// FDE ranges that are parts of another function rather than functions.
+/// Unwind ranges that are parts of another function rather than functions.
 fn fragments(cfg: &Cfg, store: &FactStore) -> BTreeMap<Va, Va> {
     let reached = reached_blocks(cfg);
-    fde_ranges(store)
+    unwind_ranges(store)
         .into_iter()
         .filter(|(s, ..)| !cfg.functions.contains_key(s))
         .filter_map(|(s, ..)| reached.get(&s).map(|&owner| (s, owner)))
         .collect()
+}
+
+/// Finds unresolved intra-function pointer dispatch tables (computed-goto VM
+/// tables such as `goto *disptab[op]`, and unresolved relocated switch tables)
+/// referenced by indexed indirect jumps (`jmp [base + idx * word]`).
+///
+/// Only tables whose entries are verified to be internal handlers of the owning
+/// function (branching back into the function, converging on a shared dispatch
+/// block, or repeating the same indexed table jump) are returned, so tables of
+/// standalone tail-called functions are never absorbed. The jump block keeps
+/// `unresolved = true` so `never_returns` remains conservative.
+fn dispatch_tables(
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    mode: Mode,
+    cfg: &Cfg,
+    entries: &BTreeMap<Va, (FactId, u32)>,
+    noret: &BTreeMap<Va, FactId>,
+) -> BTreeMap<Va, Vec<Va>> {
+    let addr_bits: u8 = match (arch.id(), mode) {
+        (_, Mode::X86_16) => 16,
+        (_, Mode::X86_32) | (fg_core::ArchId::X86, Mode::Native) => 32,
+        _ => 64,
+    };
+    let word: u8 = match addr_bits {
+        32 => 4,
+        64 => 8,
+        _ => return BTreeMap::new(),
+    };
+    if image.reloc_ptrs.is_empty() && !image.fixed {
+        return BTreeMap::new();
+    }
+    let code = Code {
+        image,
+        arch,
+        mode,
+        addr_bits,
+        kept: arch.callee_saved(image.windows),
+    };
+    let align = arch.insn_alignment().max(1);
+    let mut out: BTreeMap<Va, Vec<Va>> = BTreeMap::new();
+    for (&fentry, f) in &cfg.functions {
+        if !f.blocks.values().any(|b| {
+            b.unresolved && !b.bad_decode && b.import.is_none() && !cfg.tables.contains_key(&b.last)
+        }) {
+            continue;
+        }
+        let preds = predecessors(f);
+        for (&start, b) in &f.blocks {
+            if !b.unresolved
+                || b.bad_decode
+                || b.import.is_some()
+                || cfg.tables.contains_key(&b.last)
+            {
+                continue;
+            }
+            let Some((table_base, base_regs)) =
+                indirect_table_base(&code, f, fentry, &preds, start, word)
+            else {
+                continue;
+            };
+            let raw = read_pointer_run(image, arch, table_base, word, align, entries);
+            if raw.len() < 2 {
+                continue;
+            }
+            let unique: Vec<Va> = raw
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if unique.len() < 2 {
+                continue;
+            }
+            // Trial-decode each target (bounded) and check whether targets
+            // behave as internal handlers of `f`.
+            let mut decoded: BTreeMap<Va, (BTreeSet<Va>, bool)> = BTreeMap::new();
+            let mut shared_dests: BTreeMap<Va, usize> = BTreeMap::new();
+            for &t in &unique {
+                let (dests, threaded) =
+                    trial_handler(&code, t, entries, noret, table_base, &base_regs, word);
+                for &d in &dests {
+                    if !entries.contains_key(&d) {
+                        *shared_dests.entry(d).or_default() += 1;
+                    }
+                }
+                decoded.insert(t, (dests, threaded));
+            }
+            let is_handler = |t: Va| {
+                let Some((dests, threaded)) = decoded.get(&t) else {
+                    return false;
+                };
+                *threaded
+                    || dests.iter().any(|&d| {
+                        (d != fentry && f.blocks.contains_key(&d))
+                            || shared_dests.get(&d).copied().unwrap_or(0) >= 2
+                    })
+            };
+            let confirmed: Vec<Va> = unique.iter().copied().filter(|&t| is_handler(t)).collect();
+            if confirmed.len() < 2 {
+                continue;
+            }
+            // Guard against a separate function-pointer table laid out right
+            // after the dispatch table: trim trailing non-handler entries that
+            // lie outside the function's handler address neighborhood.
+            let max_handler = confirmed.iter().map(|v| v.0).max().unwrap_or(fentry.0);
+            let min_handler = confirmed
+                .iter()
+                .map(|v| v.0)
+                .min()
+                .unwrap_or(fentry.0)
+                .min(fentry.0);
+            let mut end_len = raw.len();
+            while end_len > 0 {
+                let last = raw[end_len - 1];
+                if is_handler(last)
+                    || (last.0 >= min_handler && last.0 <= max_handler.saturating_add(0x1000))
+                {
+                    break;
+                }
+                end_len -= 1;
+            }
+            let targets: Vec<Va> = raw[..end_len]
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if targets.len() >= 2 {
+                out.insert(b.last, targets);
+            }
+        }
+    }
+    out
+}
+
+/// Evaluates the unresolved indirect jump at the end of `jump` to see if it
+/// loads its target from an indexed pointer table `*(table_base + idx * word)`.
+/// Returns `(table_base, registers holding table_base at the jump)`.
+fn indirect_table_base(
+    code: &Code<'_>,
+    f: &Function,
+    entry: Va,
+    preds: &BTreeMap<Va, Vec<(Va, EdgeKind)>>,
+    jump: Va,
+    word: u8,
+) -> Option<(u64, Vec<fg_ir::Reg>)> {
+    let mut path = vec![(jump, None)];
+    while path.len() < MAX_PATH_BLOCKS {
+        let cur = path[path.len() - 1].0;
+        let Some(&[(p, k)]) = preds.get(&cur).map(Vec::as_slice) else {
+            break;
+        };
+        if path.iter().any(|&(s, _)| s == p) {
+            break;
+        }
+        path.push((p, Some(k)));
+    }
+    path.reverse();
+    let eval_path = |seed: Option<&BTreeMap<fg_ir::Reg, crate::track::Known>>| -> Option<(crate::track::Sym, Vec<(fg_ir::Reg, crate::track::Known)>)> {
+        let mut t = crate::track::Tracker::forgetting_integers(code.addr_bits);
+        if let Some(known) = seed {
+            for (&r, &k) in known {
+                t.assume(r, k);
+            }
+        }
+        let Code {
+            image, arch, mode, ..
+        } = *code;
+        for &(start, leave) in &path {
+            let b = f.blocks.get(&start)?;
+            let mut va = start;
+            while va < b.end {
+                let insn = arch.decode(image.at(va)?, va, mode).ok()?;
+                let e = arch.effect(&insn);
+                if va == b.last && leave.is_none() {
+                    let Effect::Jump { target } = e else {
+                        return None;
+                    };
+                    let sym = t.value(&target);
+                    let known = t.known().into_iter().collect();
+                    return Some((sym, known));
+                }
+                let taken = match leave {
+                    Some(EdgeKind::CondTaken) if va == b.last => Some(true),
+                    Some(EdgeKind::CondNotTaken) if va == b.last => Some(false),
+                    _ => None,
+                };
+                if insn.flow.is_call() {
+                    code.call(&mut t, &insn);
+                } else {
+                    if !matches!(e, Effect::Store { .. })
+                        && insn.mem.as_ref().is_some_and(|m| {
+                            matches!(m.access, fg_ir::Access::Write | fg_ir::Access::ReadWrite)
+                        })
+                    {
+                        t.clobber_memory();
+                    }
+                    t.step(va, &e, taken);
+                }
+                va = insn.end();
+            }
+        }
+        None
+    };
+    let (sym, known) = eval_path(None)?;
+    let (base, known) = if let Some(base) = sym.indexed_table_base(word) {
+        (base, known)
+    } else if sym.indexed_table_reg(word).is_some() {
+        // Only run the whole-function `known_at` pass when the jump actually
+        // indexes through a register loaded earlier in the function.
+        let pre = known_at(code, f, entry, path[0].0);
+        let (sym2, known2) = eval_path(Some(&pre))?;
+        (sym2.indexed_table_base(word)?, known2)
+    } else {
+        return None;
+    };
+    let regs = known
+        .into_iter()
+        .filter_map(|(r, k)| (k == crate::track::Known::Const(base)).then_some(r))
+        .collect();
+    Some((base, regs))
+}
+
+/// Reads a contiguous run of relocated (or fixed-address read-only) code
+/// pointers starting at `table_base`.
+fn read_pointer_run(
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    table_base: u64,
+    word: u8,
+    align: u64,
+    entries: &BTreeMap<Va, (FactId, u32)>,
+) -> Vec<Va> {
+    let mut out = Vec::new();
+    let step = u64::from(word);
+    let max = crate::track::MAX_ENTRIES;
+    if image.reloc_ptrs.contains_key(&table_base) {
+        for i in 0..max {
+            let Some(at) = table_base.checked_add(i * step) else {
+                break;
+            };
+            let Some(&t) = image.reloc_ptrs.get(&at) else {
+                break;
+            };
+            if !t.is_multiple_of(align) || image.at(Va(t)).is_none() || entries.contains_key(&Va(t))
+            {
+                break;
+            }
+            out.push(Va(t));
+        }
+    } else if image.fixed {
+        for i in 0..max {
+            let Some(at) = table_base.checked_add(i * step) else {
+                break;
+            };
+            let Some((t, trust)) = image.read(at, word) else {
+                break;
+            };
+            if !matches!(trust, Trust::ReadOnly | Trust::Relro)
+                || t < MIN_ABSOLUTE
+                || !t.is_multiple_of(align)
+                || image.at(Va(t)).is_none()
+                || entries.contains_key(&Va(t))
+                || !image.starts_cleanly(arch, Va(t))
+            {
+                break;
+            }
+            out.push(Va(t));
+        }
+    }
+    out
+}
+
+/// Trial-decodes a candidate dispatch handler `start` (bounded to 256
+/// instructions). Returns `(direct branch/jump destinations, whether any block
+/// ends in an indexed indirect jump matching `table_base` or `base_regs`)`.
+fn trial_handler(
+    code: &Code<'_>,
+    start: Va,
+    entries: &BTreeMap<Va, (FactId, u32)>,
+    noret: &BTreeMap<Va, FactId>,
+    table_base: u64,
+    base_regs: &[fg_ir::Reg],
+    word: u8,
+) -> (BTreeSet<Va>, bool) {
+    let Code {
+        image, arch, mode, ..
+    } = *code;
+    let mut dests = BTreeSet::new();
+    let mut threaded = false;
+    let mut seen = BTreeSet::from([start]);
+    let mut work = vec![start];
+    let mut decoded = 0usize;
+    while let Some(bstart) = work.pop() {
+        let mut va = bstart;
+        let mut t = crate::track::Tracker::forgetting_integers(code.addr_bits);
+        loop {
+            if decoded >= 256 {
+                break;
+            }
+            let Some(bytes) = image.at(va) else { break };
+            let Ok(insn) = arch.decode(bytes, va, mode) else {
+                break;
+            };
+            decoded += 1;
+            let e = arch.effect(&insn);
+            match insn.flow {
+                Flow::Jump { target } => {
+                    dests.insert(target);
+                    if !entries.contains_key(&target) && seen.insert(target) {
+                        work.push(target);
+                    }
+                    break;
+                }
+                Flow::Branch { target } => {
+                    dests.insert(target);
+                    if !entries.contains_key(&target) && seen.insert(target) {
+                        work.push(target);
+                    }
+                    let next = insn.end();
+                    if !entries.contains_key(&next) && seen.insert(next) {
+                        work.push(next);
+                    }
+                    break;
+                }
+                Flow::IndirectJump => {
+                    if let Effect::Jump { target } = &e {
+                        let sym = t.value(target);
+                        if sym.indexed_table_base(word) == Some(table_base)
+                            || sym
+                                .indexed_table_reg(word)
+                                .is_some_and(|r| base_regs.contains(&r))
+                        {
+                            threaded = true;
+                        }
+                    }
+                    break;
+                }
+                Flow::Call { target } => {
+                    if noret.contains_key(&target) || image.stub_never_returns(arch, target) {
+                        break;
+                    }
+                    code.call(&mut t, &insn);
+                }
+                Flow::Return | Flow::Trap => break,
+                _ => {
+                    t.step(va, &e, None);
+                }
+            }
+            va = insn.end();
+            if entries.contains_key(&va) || seen.contains(&va) {
+                dests.insert(va);
+                break;
+            }
+        }
+    }
+    (dests, threaded)
 }

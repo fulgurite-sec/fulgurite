@@ -339,6 +339,22 @@ fn known_effect(instr: &Instruction, bitness: u32) -> Option<Effect> {
         })
     };
     match instr.mnemonic() {
+        Mnemonic::Mov if instr.op_kind(0) == OpKind::Memory => {
+            let addr = address(instr, bitness)?;
+            let is_frame = addr.index.is_none()
+                && matches!(
+                    addr.base,
+                    Some(b) if b == Reg(Register::RSP as u16) || b == Reg(Register::RBP as u16)
+                );
+            if !is_frame {
+                return None;
+            }
+            let bytes = u8::try_from(instr.memory_size().size())
+                .ok()
+                .filter(|b| matches!(b, 1 | 2 | 4 | 8))?;
+            let src = value(instr, 1, u32::from(bytes) * 8, bitness)?;
+            Some(Effect::Store { addr, bytes, src })
+        }
         Mnemonic::Mov | Mnemonic::Movzx => {
             let dst = dst()?;
             let src = value(instr, 1, u32::from(dst.bits), bitness)?;

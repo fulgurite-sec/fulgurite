@@ -163,6 +163,15 @@ pub enum Effect {
         /// Read.
         src: Value,
     },
+    /// `mem[addr] = src` (`bytes` wide), for stack-frame spills.
+    Store {
+        /// Destination address.
+        addr: Addr,
+        /// Bytes written: 1, 2, 4 or 8.
+        bytes: u8,
+        /// Value stored.
+        src: Value,
+    },
     /// `dst = a op b` at `dst.bits`.
     Binary {
         /// The operation.

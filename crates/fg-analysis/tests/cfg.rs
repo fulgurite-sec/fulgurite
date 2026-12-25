@@ -54,7 +54,8 @@ fn score(bytes: &[u8]) -> Score {
         .filter(|s| s.kind == SymbolKind::Function)
         .map(|s| (s.va.0, s.name.clone()))
         .collect();
-    bin.symbols.retain(|s| s.table != SymbolTable::Static);
+    bin.symbols
+        .retain(|s| !matches!(s.table, SymbolTable::Static | SymbolTable::Coff));
 
     let (arch, mode): (&dyn Arch, Mode) = match bin.arch {
         fg_core::ArchId::Aarch64 => (&fg_arch_arm64::ARM64, Mode::Native),
@@ -112,7 +113,7 @@ fn score(bytes: &[u8]) -> Score {
     let plt: Vec<(u64, u64)> = bin
         .sections
         .iter()
-        .filter(|s| s.name.starts_with(".plt"))
+        .filter(|s| s.name.starts_with(".plt") || s.name.starts_with(".iplt"))
         .filter_map(|s| s.va.map(|v| (v.0, v.0 + s.size)))
         .collect();
     let found: BTreeSet<u64> = g.functions.keys().map(|v| v.0).collect();
@@ -453,4 +454,178 @@ fn a_branch_to_undecodable_bytes_beside_an_fde_only_function() {
     }
     let s = score(&std::fs::read(&out).unwrap());
     assert!(s.missed.is_empty(), "missed {:x?}", s.missed);
+}
+
+/// Threaded computed-goto VM (Lua `luaV_execute` shape), standalone callback
+/// pointer table, and a register-pressured switch loop.
+const DISPATCH_PROGRAM: &str = r#"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef int (*cb_fn)(int);
+__attribute__((noinline)) static int cb_inc(int x) { return x + 1; }
+__attribute__((noinline)) static int cb_dec(int x) { return x - 1; }
+__attribute__((noinline)) static int cb_dbl(int x) { return x * 2; }
+static cb_fn callbacks[] = { cb_inc, cb_dec, cb_dbl };
+
+__attribute__((noinline)) static int helper_vm(int x) { return x * 13 + 7; }
+__attribute__((noinline)) static int helper_sw(int x, int y) { return (x ^ y) + 31; }
+
+__attribute__((noinline)) int run_vm(const unsigned char *code, int acc) {
+    static const void *const disptab[10] = {
+        &&op_halt, &&op_inc, &&op_dec, &&op_dbl, &&op_xor,
+        &&op_mul,  &&op_sub, &&op_add, &&op_call, &&op_neg
+    };
+    const unsigned char *pc = code;
+#define DISPATCH() goto *disptab[*pc++ % 10]
+    DISPATCH();
+op_inc:  acc += 1; DISPATCH();
+op_dec:  acc -= 1; DISPATCH();
+op_dbl:  acc *= 2; DISPATCH();
+op_xor:  acc ^= 0x5a; DISPATCH();
+op_mul:  acc *= 3; DISPATCH();
+op_sub:  acc -= 7; DISPATCH();
+op_add:  acc += 11; DISPATCH();
+op_call: acc = helper_vm(acc); DISPATCH();
+op_neg:  acc = -acc; DISPATCH();
+op_halt: return acc;
+#undef DISPATCH
+}
+
+__attribute__((noinline)) int eval_loop(const int *ops, int n, const char *s, int a, int b, int c, int d) {
+    int acc = a + b;
+    for (int i = 0; i < n; i++) {
+        int op = ops[i];
+        int k = a * 3 + b * 5 + c * 7 + d * 11;
+        switch (op) {
+        case 0: acc += k + puts(s); break;
+        case 1: acc -= helper_sw(acc, k); break;
+        case 2: acc ^= (int)strlen(s) + a; break;
+        case 3: acc += b * c - d; break;
+        case 4: acc = (acc << 1) + printf("%d\n", k); break;
+        case 5: acc += atoi(s) + d; break;
+        case 6: acc -= putchar(s[0]); break;
+        case 7: acc += (int)strlen(s) + c; break;
+        default: acc += 1; break;
+        }
+        a ^= acc; b += c; c -= d; d += i;
+    }
+    return acc;
+}
+
+int main(int argc, char **argv) {
+    unsigned char prog[] = {1, 3, 8, 2, 4, 5, 6, 7, 9, 0};
+    int ops[] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    int r = run_vm(prog, argc);
+    r = callbacks[(unsigned)argc % 3](r);
+    r += eval_loop(ops, 9, argc > 0 ? argv[0] : "x", argc, argc + 1, argc + 2, argc + 3);
+    printf("%d\n", r);
+    return 0;
+}
+"#;
+
+#[test]
+fn computed_goto_dispatch_and_mingw_pe() {
+    let dir = out_dir().join("dispatch");
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("dispatch.c");
+    std::fs::write(&src, DISPATCH_PROGRAM).unwrap();
+
+    // ELF without unwind tables: every `disptab` label must stay inside
+    // `run_vm` (zero extra functions), while `helper_vm`, `helper_sw`, and the
+    // standalone `callbacks` table must still be recovered.
+    for cc in ["gcc", "clang"] {
+        for (kind, link) in [
+            ("pie", &["-pie", "-fPIE"][..]),
+            ("exe", &["-no-pie", "-fno-pie"][..]),
+        ] {
+            let out = dir.join(format!("{cc}-nouw-{kind}"));
+            let st = Command::new(cc)
+                .args([
+                    "-O2",
+                    "-fno-asynchronous-unwind-tables",
+                    "-fno-unwind-tables",
+                    "-o",
+                ])
+                .arg(&out)
+                .args(link)
+                .arg(&src)
+                .status();
+            if !matches!(st, Ok(s) if s.success()) {
+                eprintln!("note: {cc} unavailable or failed; skipped");
+                continue;
+            }
+            let s = score(&std::fs::read(&out).unwrap());
+            assert!(
+                s.missed.is_empty(),
+                "{cc}-nouw-{kind}: missed {:?} at {:x?}",
+                s.missed_names,
+                s.missed
+            );
+            assert!(s.extra.is_empty(), "{cc}-nouw-{kind}: extra {:x?}", s.extra);
+        }
+    }
+
+    // MinGW PE (64-bit with `.pdata`, and 32-bit without `.pdata`).
+    for (tag, cc) in [
+        ("mingw64", "x86_64-w64-mingw32-gcc"),
+        ("mingw32", "i686-w64-mingw32-gcc"),
+    ] {
+        let out = dir.join(format!("{tag}.exe"));
+        let st = Command::new(cc)
+            .args(["-O2", "-o"])
+            .arg(&out)
+            .arg(&src)
+            .status();
+        if !matches!(st, Ok(s) if s.success()) {
+            eprintln!("note: {cc} unavailable or failed; skipped");
+            continue;
+        }
+        let bytes = std::fs::read(&out).unwrap();
+        let bin = fg_loader::load(&bytes, &LoadOptions::default()).unwrap();
+        let sym_va = |name: &str| {
+            bin.symbols
+                .iter()
+                .find(|s| s.defined && (s.name == name || s.name == format!("_{name}")))
+                .map(|s| s.va.0)
+        };
+        let s = score(&bytes);
+        // Every user function in the fixture must be recovered.
+        for name in [
+            "main",
+            "run_vm",
+            "eval_loop",
+            "helper_vm",
+            "helper_sw",
+            "cb_inc",
+            "cb_dec",
+            "cb_dbl",
+        ] {
+            let va = sym_va(name).unwrap_or_else(|| panic!("{tag}: missing symbol {name}"));
+            assert!(
+                !s.missed.contains(&va),
+                "{tag}: missed user function {name} at {va:#x}"
+            );
+        }
+        // None of `run_vm`'s `disptab` labels may be reported as extra functions.
+        let run_vm = sym_va("run_vm").unwrap();
+        let next_fn = bin
+            .symbols
+            .iter()
+            .filter(|sym| sym.defined && sym.kind == SymbolKind::Function && sym.va.0 > run_vm)
+            .map(|sym| sym.va.0)
+            .min()
+            .unwrap();
+        let inside_run_vm: Vec<u64> = s
+            .extra
+            .iter()
+            .copied()
+            .filter(|&va| va > run_vm && va < next_fn)
+            .collect();
+        assert!(
+            inside_run_vm.is_empty(),
+            "{tag}: dispatch labels inside run_vm ({run_vm:#x}..{next_fn:#x}) promoted as functions: {inside_run_vm:x?}"
+        );
+    }
 }
