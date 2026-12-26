@@ -1026,3 +1026,384 @@ cb_b:
         );
     }
 }
+
+/// Regression fixture for epilogue-verified tail calls (`cfg.tailcalls`) and
+/// post-CFG gap sweep (`cfg.sweep`) in non-unwind binaries:
+/// - unreferenced framed and shrink-wrapped functions,
+/// - a frameless leaf helper called only by an unreferenced swept function
+///   (verifying `cfg.sweep -> cfg.calls` feedback),
+/// - epilogue tail calls to both framed and frameless targets,
+/// - a switch table, a `.cold` abort fragment, and a loop with shared epilogue.
+const NOUW_SWEEP_PROGRAM: &str = r#"
+#include <stdio.h>
+#include <stdlib.h>
+
+__attribute__((noinline)) static int tail_framed(int a, int b) {
+    int buf[8];
+    for (int i = 0; i < 8; i++) buf[i] = a * i + b;
+    printf("%d\n", buf[a & 7]);
+    return buf[b & 7] + 1;
+}
+
+__attribute__((noinline)) static int tail_leaf(int x) {
+    return (x * 37) ^ (x >> 3) ^ 0x55aa;
+}
+
+__attribute__((noinline)) int caller_to_framed(int a, int b) {
+    int t = printf("f %d\n", a);
+    return tail_framed(t + a, b + 1);
+}
+
+__attribute__((noinline)) int caller_to_leaf(int a, int b) {
+    int t = puts(a > 0 ? "pos" : "neg");
+    return tail_leaf(t + a + b);
+}
+
+__attribute__((noinline)) static int unref_leaf_helper(int x) {
+    return (x * 17) + 3;
+}
+
+__attribute__((noinline, used)) static int unref_framed(const char *s, int n) {
+    int acc = 0;
+    for (int i = 0; i < n; i++) {
+        acc += printf("%s %d\n", s, i);
+    }
+    return unref_leaf_helper(acc + n);
+}
+
+__attribute__((noinline, used)) static int unref_shrink(const int *p, int n) {
+    if (!p || n <= 0) return 0;
+    int acc = 0;
+    for (int i = 0; i < n; i++) {
+        acc += printf("%d\n", p[i]);
+    }
+    return acc + 1;
+}
+
+__attribute__((noinline)) int with_cold_and_loop(int x, const int *arr) {
+    if (__builtin_expect(x == 999999, 0)) {
+        fprintf(stderr, "fatal %d\n", x);
+        abort();
+    }
+    int acc = 0;
+    for (int i = 0; i < x; i++) {
+        if (arr[i] < 0) {
+            acc -= arr[i];
+            continue;
+        }
+        acc += arr[i];
+    }
+    return acc;
+}
+
+__attribute__((noinline)) int switch_fn(int x, const char *s) {
+    switch (x) {
+    case 0: return puts(s);
+    case 1: return printf("a %s\n", s);
+    case 2: return atoi(s) * 3;
+    case 3: return putchar(s[0]);
+    case 4: return fputs(s, stderr);
+    case 5: return atoi(s) ^ 0x1234;
+    case 6: return printf("b %s\n", s);
+    case 7: return puts("seven");
+    default: return -1;
+    }
+}
+
+int main(int argc, char **argv) {
+    int arr[4] = {1, -2, 3, 4};
+    int r = caller_to_framed(argc, argc + 1);
+    r += caller_to_leaf(argc, r);
+    r += with_cold_and_loop(argc & 3, arr);
+    r += switch_fn(argc, argv[0]);
+    return r & 1;
+}
+"#;
+
+/// Runs recovery on stripped `bytes` and returns `(score, store)` for pass
+/// and evidence assertions.
+fn score_with_store(bytes: &[u8]) -> (Score, FactStore) {
+    let mut bin = fg_loader::load(bytes, &LoadOptions::default()).unwrap();
+    bin.symbols
+        .retain(|s| !matches!(s.table, SymbolTable::Static | SymbolTable::Coff));
+    let (arch, mode): (&dyn Arch, Mode) = match bin.arch {
+        fg_core::ArchId::Aarch64 => (&fg_arch_arm64::ARM64, Mode::Native),
+        id => (
+            fg_arch_x86::X86::for_arch(id).unwrap(),
+            if bin.bitness == fg_core::Bitness::Bits64 {
+                Mode::X86_64
+            } else {
+                Mode::X86_32
+            },
+        ),
+    };
+    let mut store = FactStore::new();
+    seeds::add_seed_facts(&bin, &mut store).unwrap();
+    cfg::recover(&bin, bytes, arch, mode, &mut store).unwrap();
+    (score(bytes), store)
+}
+
+fn count_pass_facts(store: &FactStore, pass: &str) -> Vec<fg_facts::Fact> {
+    store
+        .slots()
+        .filter_map(|slot| {
+            let Slot::IsFunction { .. } = *slot else {
+                return None;
+            };
+            let Verdict::Accepted(id) = store.resolve(slot).verdict else {
+                return None;
+            };
+            let f = store.get(id)?;
+            (f.provenance().pass == pass).then(|| f.clone())
+        })
+        .collect()
+}
+
+#[test]
+fn nounwind_epilogue_tailcalls_and_gap_sweep() {
+    let dir = out_dir().join("nouw_sweep");
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("nouw_sweep.c");
+    std::fs::write(&src, NOUW_SWEEP_PROGRAM).unwrap();
+
+    for cc in ["gcc", "clang"] {
+        for (tag, unwind) in [
+            ("uw", &[][..]),
+            (
+                "nouw",
+                &["-fno-asynchronous-unwind-tables", "-fno-unwind-tables"][..],
+            ),
+        ] {
+            for cet in ["-fcf-protection=full", "-fcf-protection=none"] {
+                for (kind, link) in [
+                    ("pie", &["-pie", "-fPIE"][..]),
+                    ("exe", &["-no-pie", "-fno-pie"][..]),
+                ] {
+                    let cet_tag = if cet.ends_with("full") {
+                        "cet"
+                    } else {
+                        "nocet"
+                    };
+                    let out = dir.join(format!("{cc}-{tag}-{cet_tag}-{kind}"));
+                    let st = Command::new(cc)
+                        .args(["-O2", cet, "-o"])
+                        .arg(&out)
+                        .args(unwind)
+                        .args(link)
+                        .arg(&src)
+                        .status();
+                    if !matches!(st, Ok(s) if s.success()) {
+                        eprintln!("note: {cc} unavailable or failed; skipped");
+                        continue;
+                    }
+                    let bytes = std::fs::read(&out).unwrap();
+                    let (s, store) = score_with_store(&bytes);
+                    let sweep_facts = count_pass_facts(&store, cfg::PASS_SWEEP);
+                    if tag == "uw" {
+                        assert!(
+                            sweep_facts.is_empty(),
+                            "{cc}-{tag}-{cet_tag}-{kind}: expected 0 cfg.sweep facts when .eh_frame is present, got {}",
+                            sweep_facts.len()
+                        );
+                        assert!(
+                            s.missed.is_empty(),
+                            "{cc}-{tag}-{cet_tag}-{kind}: missed {:?} at {:x?}",
+                            s.missed_names,
+                            s.missed
+                        );
+                        assert!(
+                            s.extra.is_empty(),
+                            "{cc}-{tag}-{cet_tag}-{kind}: extra {:x?}",
+                            s.extra
+                        );
+                    } else {
+                        assert!(
+                            !sweep_facts.is_empty(),
+                            "{cc}-{tag}-{cet_tag}-{kind}: expected cfg.sweep facts on -nounwind build"
+                        );
+                        for f in &sweep_facts {
+                            assert_eq!(f.status(), fg_facts::Status::Inferred);
+                            assert!(
+                                f.evidence()
+                                    .iter()
+                                    .any(|e| e.kind == fg_facts::EvidenceKind::Pattern),
+                                "cfg.sweep fact must carry EvidenceKind::Pattern"
+                            );
+                        }
+                        let allowed: &[&str] = match (cc, cet_tag) {
+                            // Without CET, gcc shrink-wraps `unref_shrink` with
+                            // a frameless `test; je .Lret` before `push r13`
+                            // (`.Lret` after the body). It must stay unguessed
+                            // rather than promoting the interior `push r13`.
+                            ("gcc", "nocet") => &["unref_shrink"],
+                            _ => &[],
+                        };
+                        assert!(
+                            s.missed_names.iter().all(|n| allowed.contains(&n.as_str())),
+                            "{cc}-{tag}-{cet_tag}-{kind}: missed {:?} at {:x?}",
+                            s.missed_names,
+                            s.missed
+                        );
+                        assert!(
+                            s.extra.is_empty(),
+                            "{cc}-{tag}-{cet_tag}-{kind}: extra {:x?}",
+                            s.extra
+                        );
+                        let tail_facts = count_pass_facts(&store, cfg::PASS_TAILCALLS);
+                        assert!(
+                            tail_facts.iter().any(|f| {
+                                f.evidence()
+                                    .iter()
+                                    .any(|e| e.evidence.text.contains("after frame epilogue"))
+                            }),
+                            "{cc}-{tag}-{cet_tag}-{kind}: expected epilogue tail-call fact"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // MinGW 32-bit PE: epilogue tail calls + swept unreferenced functions
+    // across GCC `lea esi, [esi+0x0]` padding, with no user-code extras.
+    let mingw_out = dir.join("mingw32.exe");
+    let st = Command::new("i686-w64-mingw32-gcc")
+        .args(["-O2", "-o"])
+        .arg(&mingw_out)
+        .arg(&src)
+        .status();
+    if matches!(st, Ok(s) if s.success()) {
+        let bytes = std::fs::read(&mingw_out).unwrap();
+        let bin = fg_loader::load(&bytes, &LoadOptions::default()).unwrap();
+        let (s, store) = score_with_store(&bytes);
+        let sweep_facts = count_pass_facts(&store, cfg::PASS_SWEEP);
+        assert!(!sweep_facts.is_empty(), "mingw32: expected cfg.sweep facts");
+        for name in [
+            "main",
+            "caller_to_framed",
+            "caller_to_leaf",
+            "tail_framed",
+            "tail_leaf",
+            "unref_framed",
+            "unref_shrink",
+            "unref_leaf_helper",
+            "with_cold_and_loop",
+            "switch_fn",
+        ] {
+            let va = bin
+                .symbols
+                .iter()
+                .find(|sym| sym.defined && sym.name == format!("_{name}"))
+                .map(|sym| sym.va.0)
+                .unwrap_or_else(|| panic!("mingw32: missing symbol _{name}"));
+            assert!(
+                !s.missed.contains(&va),
+                "mingw32: missed user function _{name} at {va:#x}"
+            );
+        }
+    }
+
+    // AArch64: epilogue tail call (`ldp x29, x30, [sp], #imm; b target`) and
+    // swept framed function (`stp x29, x30, [sp, #-imm]!`), plus 0 sweep facts
+    // when `.eh_frame` is present.
+    if let Some(lld) = rust_lld() {
+        let a64_c = dir.join("a64_sweep.c");
+        std::fs::write(
+            &a64_c,
+            r#"
+extern int ext(int);
+__attribute__((noinline)) static int tc_target(int a, int b) {
+    int r = ext(a);
+    return r + ext(b);
+}
+__attribute__((noinline)) int tc_caller(int a, int b) {
+    int t = ext(a);
+    return tc_target(t, b + 1);
+}
+__attribute__((noinline)) static int unref_helper(int x) {
+    return x * 13 + 7;
+}
+__attribute__((noinline, used)) static int unref_a64(int a) {
+    int t = ext(a);
+    return unref_helper(t + ext(a + 1));
+}
+int _start(int x) {
+    return tc_caller(x, x + 2);
+}
+"#,
+        )
+        .unwrap();
+        let dep_c = dir.join("dep.c");
+        std::fs::write(&dep_c, "int ext(int x) { return x + 1; }\n").unwrap();
+        let dep_o = dir.join("dep.o");
+        let libdep = dir.join("libdep.so");
+        let run = |cmd: &mut Command| matches!(cmd.status(), Ok(s) if s.success());
+        if run(Command::new("clang")
+            .args([
+                "--target=aarch64-linux-gnu",
+                "-O2",
+                "-fPIC",
+                "-ffreestanding",
+                "-fno-builtin",
+                "-nostdlib",
+                "-c",
+                "-o",
+            ])
+            .arg(&dep_o)
+            .arg(&dep_c))
+            && run(Command::new(&lld)
+                .args(["-flavor", "gnu", "-shared", "-soname", "libdep.so", "-o"])
+                .arg(&libdep)
+                .arg(&dep_o))
+        {
+            for (tag, unwind) in [
+                ("uw", "-fasynchronous-unwind-tables"),
+                ("nouw", "-fno-asynchronous-unwind-tables"),
+            ] {
+                let obj = dir.join(format!("a64-{tag}.o"));
+                let exe = dir.join(format!("a64-{tag}"));
+                assert!(run(Command::new("clang")
+                    .args([
+                        "--target=aarch64-linux-gnu",
+                        "-O2",
+                        "-fPIE",
+                        "-ffreestanding",
+                        "-fno-builtin",
+                        "-nostdlib",
+                        unwind,
+                        "-c",
+                        "-o",
+                    ])
+                    .arg(&obj)
+                    .arg(&a64_c)));
+                assert!(run(Command::new(&lld)
+                    .args(["-flavor", "gnu", "-pie", "-e", "_start", "-o"])
+                    .arg(&exe)
+                    .arg(&obj)
+                    .arg(&libdep)));
+                let bytes = std::fs::read(&exe).unwrap();
+                let (s, store) = score_with_store(&bytes);
+                let sweep_facts = count_pass_facts(&store, cfg::PASS_SWEEP);
+                if tag == "uw" {
+                    assert!(
+                        sweep_facts.is_empty(),
+                        "aarch64-uw: expected 0 cfg.sweep facts, got {}",
+                        sweep_facts.len()
+                    );
+                } else {
+                    assert!(
+                        !sweep_facts.is_empty(),
+                        "aarch64-nouw: expected cfg.sweep facts"
+                    );
+                }
+                assert!(
+                    s.missed.is_empty(),
+                    "aarch64-{tag}: missed {:?} at {:x?}",
+                    s.missed_names,
+                    s.missed
+                );
+                assert!(s.extra.is_empty(), "aarch64-{tag}: extra {:x?}", s.extra);
+            }
+        }
+    }
+}

@@ -17,8 +17,17 @@
 //! leading padding, whether or not another function jumps to it (a tail call).
 //! An FDE covering a whole PLT section is stubs, not a function.
 //!
-//! A jump that leaves its function's own FDE range, or the only jump of a
-//! thunk, is a tail call, and its target a function.
+//! A jump that leaves its function's own FDE range, the only jump of a thunk,
+//! or (when the caller has no unwind range) a jump immediately after a
+//! frame-teardown epilogue is a tail call, and its target a function.
+//!
+//! Last of all, in executable sections that lack `.eh_frame` (or where only
+//! CRT stubs carry FDEs), `.pdata`, and `.gopclntab` coverage, a post-CFG gap
+//! sweep (`cfg.sweep`) scans uncovered gaps after alignment padding for
+//! compiler entry prologues, landing pads, and PE import thunks. Each candidate
+//! is speculatively decoded and rejected if it hits bad bytes, overlaps an
+//! existing function, or looks like a `.cold` fragment. Direct calls inside
+//! swept functions then feed back into `cfg.calls`.
 //!
 //! Code addresses taken without a call, by a relocated pointer in data or an
 //! address computation (`lea`), that land on code no recovered function
@@ -51,10 +60,10 @@
 //! wrong no-return claim would hide the code after every call to it.
 //!
 //! Facts made here: `IsFunction` for call targets (`cfg.calls`), promoted
-//! FDEs (`cfg.unwind`), pointers (`cfg.pointers`) and tail-call targets
-//! (`cfg.tailcalls`), `NoReturn` (`cfg.noreturn`), and the `Edge`s of jump
-//! tables (`cfg.tables`). Blocks and edges
-//! are a projection ([`Cfg`]) rebuilt deterministically from the facts.
+//! FDEs (`cfg.unwind`), pointers (`cfg.pointers`), tail-call targets
+//! (`cfg.tailcalls`) and gap-sweep candidates (`cfg.sweep`), `NoReturn`
+//! (`cfg.noreturn`), and the `Edge`s of jump tables (`cfg.tables`). Blocks and
+//! edges are a projection ([`Cfg`]) rebuilt deterministically from the facts.
 
 use fg_core::{Evidence, Va};
 use fg_facts::{
@@ -73,10 +82,20 @@ pub const PASS_UNWIND: &str = "cfg.unwind";
 pub const PASS_POINTERS: &str = "cfg.pointers";
 /// Pass name for functions found as tail-call targets.
 pub const PASS_TAILCALLS: &str = "cfg.tailcalls";
+/// Pass name for functions found by the post-CFG gap sweep in non-unwind
+/// executable regions.
+pub const PASS_SWEEP: &str = "cfg.sweep";
 /// Pass name for functions that never return.
 pub const PASS_NORETURN: &str = "cfg.noreturn";
 /// Pass name for the edges of jump tables.
 pub const PASS_TABLES: &str = "cfg.tables";
+/// Static confidence weight for `cfg.sweep`, calibrated on the 35-binary
+/// 5-config corpus slice (`zlib`, `bzip2`, `lua`, `sqlite`): 491/491 (100.00%;
+/// 136/136 `clang-O2-nounwind`, 105/105 `gcc-O2-nounwind`, 250/250 `mingw32-O2`,
+/// 0/0 on `gcc-O2` and `clang-O2`). Capped at `0.99` (`Bucket::Strong`) because
+/// `1.0` (`Bucket::Certain`) is reserved for format specs, user decisions, and
+/// observed executions (design §12.1, §12.3).
+const SWEEP_CONFIDENCE: f32 = 0.99;
 /// Bumped when the passes' output for the same file changes.
 pub const VERSION: u32 = 1;
 
@@ -701,9 +720,9 @@ pub fn recover(
             );
         }
         if new_facts.is_empty() {
-            new_facts = tail_call_facts(&image, arch, &cfg, &entries, store);
+            new_facts = tail_call_facts(&image, arch, mode, &cfg, &entries, store);
         }
-        // Last, the weakest evidence: words of data that hold code addresses
+        // Weakest pointer evidence: words of data that hold code addresses
         // (only in a file loaded at a fixed address). By then every jump
         // table that can be read has been, so its entries are inside a
         // function and not taken for functions.
@@ -717,6 +736,13 @@ pub fn recover(
                 store,
                 PointerStage::DataWords,
             );
+        }
+        // Last of all, sweep uncovered gaps in executable sections lacking
+        // unwind/runtime function tables. Accepted functions re-enter the
+        // fixed-point loop so direct calls inside them feed back into
+        // `cfg.calls` (recovering frameless leaf helpers).
+        if new_facts.is_empty() {
+            new_facts = sweep_facts(bin, &image, arch, mode, &cfg, &entries, &noret, &plt, store);
         }
         if new_facts.is_empty() {
             break;
@@ -2409,29 +2435,59 @@ fn pointer_facts(
 }
 
 /// Jumps that leave their function into code no FDE covers: out of the
-/// caller's own entry-state FDE, or, when the caller has no FDE, the jump of a
-/// thunk (a function that is only that jump). Their targets become functions
-/// (tail calls). Without unwind information a backward jump proves nothing:
-/// gcc places split-off parts before their function.
+/// caller's own entry-state FDE, or, when the caller has no FDE, either the
+/// jump of a thunk or an unconditional jump immediately after a frame-teardown
+/// epilogue. Their targets become functions (tail calls). Without unwind
+/// information, a backward or internal jump proves nothing: gcc places
+/// split-off parts before their function and merges loops/epilogues inside it.
 fn tail_call_facts(
     image: &Image<'_>,
     arch: &dyn Arch,
+    mode: Mode,
     cfg: &Cfg,
     entries: &BTreeMap<Va, (FactId, u32)>,
     store: &FactStore,
 ) -> Vec<Fact> {
     let unwinds = unwind_ranges(store);
     let covering = |va: Va| unwinds.iter().find(|(s, e, ..)| *s <= va && va < *e);
-    let mut found: BTreeMap<Va, (Va, Va, bool)> = BTreeMap::new();
+    let addr_bits = addr_bits_for(arch, mode);
+    let word = u64::from((addr_bits / 8).max(1));
+    let is_arm64 = arch.id() == fg_core::ArchId::Aarch64;
+    let sp = arch.stack_pointer();
+    let callee_saved: Vec<fg_ir::Reg> = arch
+        .callee_saved(image.windows)
+        .into_iter()
+        .filter(|&r| Some(r) != sp)
+        .collect();
+    // Sorted `(start, end, owner)` of all blocks in `cfg.functions` so we can
+    // reject tail-call targets landing inside another function's blocks.
+    let mut all_blocks: Vec<(Va, Va, Va)> = cfg
+        .functions
+        .iter()
+        .flat_map(|(&owner, f)| f.blocks.iter().map(move |(&s, b)| (s, b.end, owner)))
+        .collect();
+    all_blocks.sort_unstable();
+    let inside_other = |t: Va, fentry: Va| {
+        let i = all_blocks.partition_point(|&(s, _, _)| s <= t);
+        all_blocks[..i]
+            .iter()
+            .rev()
+            .take(64)
+            .any(|&(s, e, owner)| owner != fentry && s <= t && t < e)
+    };
+    let mut found: BTreeMap<Va, (Va, Va, &'static str)> = BTreeMap::new();
     for (&fentry, f) in &cfg.functions {
         let own = covering(fentry)
             .filter(|&&(_, _, _, mid, _, _)| !mid)
             .map(|&(s, e, ..)| (s, e));
+        let frame_info = LazyFrameInfo::new(f, fentry);
         for (&bstart, b) in &f.blocks {
             for &(t, k) in &b.succs {
                 if !matches!(k, EdgeKind::Jump | EdgeKind::CondTaken)
+                    || t == fentry
                     || entries.contains_key(&t)
                     || image.at(t).is_none()
+                    || image.non_code.iter().any(|&(s, e)| s <= t.0 && t.0 < e)
                 {
                     continue;
                 }
@@ -2442,35 +2498,50 @@ fn tail_call_facts(
                 if covering(t).is_some() {
                     continue;
                 }
-                let thunk = match own {
-                    Some((s, e)) if t < s || t >= e => false,
+                let why = match own {
+                    Some((s, e)) if t < s || t >= e => "outside the caller's unwind range",
                     // A function that is only a jump (after at most a landing
                     // pad such as `endbr64` or `bti`) is a thunk to a function.
                     // Only the entry block's jump: the target's code may already
                     // have been decoded as part of the thunk.
                     None if bstart == fentry
                         && k == EdgeKind::Jump
-                        && is_thunk(image, arch, f, fentry, t) =>
+                        && is_thunk(image, arch, mode, f, fentry, t) =>
                     {
-                        true
+                        "the caller is only this jump"
+                    }
+                    None if k == EdgeKind::Jump
+                        && is_epilogue_tail_call(
+                            image,
+                            arch,
+                            mode,
+                            f,
+                            fentry,
+                            bstart,
+                            b,
+                            t,
+                            sp,
+                            &callee_saved,
+                            word,
+                            is_arm64,
+                            &frame_info,
+                            &inside_other,
+                        ) =>
+                    {
+                        "after frame epilogue"
                     }
                     _ => continue,
                 };
-                found.entry(t).or_insert((b.last, fentry, thunk));
+                found.entry(t).or_insert((b.last, fentry, why));
             }
         }
     }
     found
         .into_iter()
-        .filter_map(|(target, (site, fentry, thunk))| {
+        .filter_map(|(target, (site, fentry, why))| {
             let (id, _) = entries[&fentry];
             let caller = store.get(id)?.confidence();
             let w = Confidence::new(0.8)?;
-            let why = if thunk {
-                "the caller is only this jump"
-            } else {
-                "outside the caller's unwind range"
-            };
             let ev = Support::new(
                 EvidenceKind::Flow,
                 Evidence::new(format!(
@@ -2494,6 +2565,463 @@ fn tail_call_facts(
         .collect()
 }
 
+/// Address width in bits for `arch`/`mode`.
+fn addr_bits_for(arch: &dyn Arch, mode: Mode) -> u8 {
+    match (arch.id(), mode) {
+        (_, Mode::X86_16) => 16,
+        (_, Mode::X86_32) | (fg_core::ArchId::X86, Mode::Native) => 32,
+        _ => 64,
+    }
+}
+
+/// Cached entry-block stack allocation info for one function.
+struct LazyFrameInfo<'a> {
+    f: &'a Function,
+    fentry: Va,
+    cached: std::cell::Cell<Option<(Option<u64>, bool)>>,
+}
+
+impl<'a> LazyFrameInfo<'a> {
+    fn new(f: &'a Function, fentry: Va) -> Self {
+        Self {
+            f,
+            fentry,
+            cached: std::cell::Cell::new(None),
+        }
+    }
+
+    /// Returns `(sub_sp_imm, has_push)` from the function's entry block.
+    fn get(
+        &self,
+        image: &Image<'_>,
+        arch: &dyn Arch,
+        mode: Mode,
+        sp: fg_ir::Reg,
+        word: u64,
+        is_arm64: bool,
+    ) -> (Option<u64>, bool) {
+        if let Some(v) = self.cached.get() {
+            return v;
+        }
+        let mut sub_imm = None;
+        let mut has_push = false;
+        if let Some(entry_b) = self.f.blocks.get(&self.fentry) {
+            let mut va = self.fentry;
+            let mut n = 0usize;
+            while va < entry_b.end && n < 16 {
+                let Some(insn) = image.at(va).and_then(|b| arch.decode(b, va, mode).ok()) else {
+                    break;
+                };
+                n += 1;
+                if is_arm64 {
+                    if let Some(w) = arm64_word(&insn)
+                        && (is_arm64_stp_pre(w).is_some() || is_arm64_str_x30_pre(w))
+                    {
+                        has_push = true;
+                    }
+                    if sub_imm.is_none()
+                        && let Some(imm) = sp_sub_imm(arch, &insn, sp, 16)
+                    {
+                        sub_imm = Some(imm);
+                    }
+                } else {
+                    if insn_mnemonic(arch, &insn).as_deref() == Some("push") {
+                        has_push = true;
+                    }
+                    if sub_imm.is_none()
+                        && let Some(imm) = sp_sub_imm(arch, &insn, sp, word)
+                    {
+                        sub_imm = Some(imm);
+                    }
+                }
+                if insn.flow.is_call() {
+                    break;
+                }
+                va = insn.end();
+            }
+        }
+        let res = (sub_imm, has_push);
+        self.cached.set(Some(res));
+        res
+    }
+}
+
+/// First mnemonic token of `insn` (lowercase as formatted by Intel syntax).
+fn insn_mnemonic(arch: &dyn Arch, insn: &fg_ir::Insn) -> Option<String> {
+    arch.format(insn, fg_ir::Syntax::Intel)
+        .into_iter()
+        .find(|t| t.kind == fg_ir::TokenKind::Mnemonic)
+        .map(|t| t.text)
+}
+
+/// Reads the 32-bit little-endian word of an AArch64 instruction.
+fn arm64_word(insn: &fg_ir::Insn) -> Option<u32> {
+    let b: [u8; 4] = insn.bytes.as_slice().try_into().ok()?;
+    Some(u32::from_le_bytes(b))
+}
+
+/// AArch64 `endbr`-equivalent function-entry landing pads (`bti c`, `bti jc`,
+/// `paciasp`, `pacibsp`). Excludes `bti j`, which targets jump-table cases.
+fn is_arm64_entry_hint(w: u32) -> bool {
+    matches!(w, 0xd503_245f | 0xd503_24df | 0xd503_233f | 0xd503_237f)
+}
+
+/// AArch64 `autiasp` / `autibsp`.
+fn is_arm64_aut(w: u32) -> bool {
+    matches!(w, 0xd503_23bf | 0xd503_23ff)
+}
+
+/// AArch64 64-bit `stp rt, rt2, [sp, #-imm]!` (pre-index, negative offset).
+fn is_arm64_stp_pre(w: u32) -> Option<(u32, u32)> {
+    if w & 0xffc0_03e0 != 0xa980_03e0 {
+        return None;
+    }
+    let imm7 = (w >> 15) & 0x7f;
+    (imm7 & 0x40 != 0).then_some((w & 31, (w >> 10) & 31))
+}
+
+/// AArch64 64-bit `str x30, [sp, #-imm]!` (pre-index, negative offset).
+fn is_arm64_str_x30_pre(w: u32) -> bool {
+    w & 0xffe0_0fff == 0xf800_0ffe && ((w >> 12) & 0x100 != 0)
+}
+
+/// AArch64 64-bit `ldp rt, rt2, [sp], #imm` (post-index, positive offset).
+fn is_arm64_ldp_post(w: u32) -> Option<(u32, u32)> {
+    if w & 0xffc0_03e0 != 0xa8c0_03e0 {
+        return None;
+    }
+    let imm7 = (w >> 15) & 0x7f;
+    (imm7 != 0 && imm7 & 0x40 == 0).then_some((w & 31, (w >> 10) & 31))
+}
+
+/// AArch64 64-bit `ldr x30, [sp], #imm` (post-index, positive offset).
+fn is_arm64_ldr_x30_post(w: u32) -> bool {
+    let imm9 = (w >> 12) & 0x1ff;
+    w & 0xffe0_0fff == 0xf840_07fe && imm9 != 0 && imm9 & 0x100 == 0
+}
+
+/// AArch64 64-bit `ldp rt, rt2, [sp, #imm]` or `ldr x30, [sp, #imm]` that
+/// restores `x30` (LR) without updating `sp`.
+fn is_arm64_restores_x30(w: u32) -> bool {
+    if w & 0xffc0_03e0 == 0xa940_03e0 {
+        let rt = w & 31;
+        let rt2 = (w >> 10) & 31;
+        if rt == 30 || rt2 == 30 {
+            return true;
+        }
+    }
+    w & 0xffc0_03ff == 0xf940_03fe
+}
+
+/// Whether `insn` is `endbr64` or `endbr32`.
+fn is_x86_endbr(insn: &fg_ir::Insn) -> bool {
+    matches!(
+        insn.bytes.as_slice(),
+        [0xf3, 0x0f, 0x1e, 0xfa] | [0xf3, 0x0f, 0x1e, 0xfb]
+    )
+}
+
+/// Whether `insn` is `sub sp, imm` with a sane positive aligned immediate.
+fn sp_sub_imm(arch: &dyn Arch, insn: &fg_ir::Insn, sp: fg_ir::Reg, align: u64) -> Option<u64> {
+    match arch.effect(insn) {
+        Effect::Binary {
+            op: fg_ir::BinOp::Sub,
+            dst,
+            a: fg_ir::Value::Reg { part, .. },
+            b: fg_ir::Value::Imm { value },
+            ..
+        } if dst.reg == sp
+            && part.reg == sp
+            && value > 0
+            && value <= 0x100_000
+            && value.is_multiple_of(align.max(1)) =>
+        {
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `insn` is `add sp, imm` with a sane positive aligned immediate.
+fn sp_add_imm(arch: &dyn Arch, insn: &fg_ir::Insn, sp: fg_ir::Reg, align: u64) -> Option<u64> {
+    match arch.effect(insn) {
+        Effect::Binary {
+            op: fg_ir::BinOp::Add,
+            dst,
+            a: fg_ir::Value::Reg { part, .. },
+            b: fg_ir::Value::Imm { value },
+            ..
+        } if dst.reg == sp
+            && part.reg == sp
+            && value > 0
+            && value <= 0x100_000
+            && value.is_multiple_of(align.max(1)) =>
+        {
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `insn` writes the stack pointer.
+fn writes_sp(arch: &dyn Arch, insn: &fg_ir::Insn, sp: fg_ir::Reg) -> bool {
+    match arch.effect(insn) {
+        Effect::Move { dst, .. } | Effect::Binary { dst, .. } => dst.reg == sp,
+        Effect::Other { writes, all, .. } => all || writes.contains(&sp),
+        _ => false,
+    }
+}
+
+/// The register popped by an x86 `pop <reg>` instruction, if any.
+fn x86_pop_reg(arch: &dyn Arch, insn: &fg_ir::Insn, sp: fg_ir::Reg) -> Option<fg_ir::Reg> {
+    if insn_mnemonic(arch, insn).as_deref() != Some("pop") {
+        return None;
+    }
+    match arch.effect(insn) {
+        Effect::Other {
+            writes, all: false, ..
+        } if writes.len() == 2 && writes.contains(&sp) => writes.into_iter().find(|&r| r != sp),
+        _ => None,
+    }
+}
+
+/// True if `insns` (decoded from `[bstart, b.last)`) ends in a frame-teardown
+/// epilogue followed by at most 3 non-stack, non-call argument-setup
+/// instructions.
+#[allow(clippy::too_many_arguments)]
+fn has_epilogue_before_jump(
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    mode: Mode,
+    bstart: Va,
+    b: &Block,
+    sp: fg_ir::Reg,
+    callee_saved: &[fg_ir::Reg],
+    word: u64,
+    is_arm64: bool,
+    frame_info: &LazyFrameInfo<'_>,
+) -> bool {
+    if b.last <= bstart {
+        return false;
+    }
+    let mut insns = Vec::new();
+    let mut va = bstart;
+    while va < b.last && insns.len() < 128 {
+        let Some(insn) = image.at(va).and_then(|x| arch.decode(x, va, mode).ok()) else {
+            return false;
+        };
+        let next = insn.end();
+        insns.push(insn);
+        va = next;
+    }
+    if insns.is_empty() || va != b.last {
+        return false;
+    }
+    let is_ep = |idx: usize| -> bool {
+        let insn = &insns[idx];
+        if is_arm64 {
+            let Some(w) = arm64_word(insn) else {
+                return false;
+            };
+            if is_arm64_aut(w)
+                || is_arm64_ldr_x30_post(w)
+                || matches!(is_arm64_ldp_post(w), Some((29, 30)) | Some((30, 29)))
+            {
+                return true;
+            }
+            if let Some(imm) = sp_add_imm(arch, insn, sp, 16) {
+                let restored_lr = insns[..idx]
+                    .iter()
+                    .filter_map(arm64_word)
+                    .any(is_arm64_restores_x30);
+                if restored_lr {
+                    return true;
+                }
+                let (entry_sub, _) = frame_info.get(image, arch, mode, sp, word, true);
+                return entry_sub == Some(imm);
+            }
+            return false;
+        }
+        // x86 / x86-64.
+        if insn.bytes.as_slice() == [0xc9] {
+            return true;
+        }
+        if let Some(r) = x86_pop_reg(arch, insn, sp) {
+            if callee_saved.contains(&r) {
+                return true;
+            }
+            let (_, entry_push) = frame_info.get(image, arch, mode, sp, word, false);
+            return entry_push;
+        }
+        if let Some(imm) = sp_add_imm(arch, insn, sp, word) {
+            let (entry_sub, entry_push) = frame_info.get(image, arch, mode, sp, word, false);
+            if entry_sub.is_none() && !entry_push {
+                return false;
+            }
+            // Reject x86-32 cdecl call-argument cleanups (`push; call; add esp, imm; jmp`).
+            let had_call = insns[..idx].iter().any(|i| i.flow.is_call());
+            if had_call {
+                let first_call = insns[..idx]
+                    .iter()
+                    .position(|i| i.flow.is_call())
+                    .unwrap_or(idx);
+                let pushed_before_call = insns[..first_call]
+                    .iter()
+                    .any(|i| insn_mnemonic(arch, i).as_deref() == Some("push"));
+                if pushed_before_call && entry_sub != Some(imm) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        false
+    };
+    let mut skipped = 0usize;
+    let mut idx = insns.len();
+    while idx > 0 {
+        idx -= 1;
+        if is_ep(idx) {
+            return true;
+        }
+        if skipped >= 3 {
+            return false;
+        }
+        let insn = &insns[idx];
+        if insn.flow != Flow::Next || writes_sp(arch, insn, sp) {
+            return false;
+        }
+        if !is_arm64 && insn_mnemonic(arch, insn).as_deref() == Some("push") {
+            return false;
+        }
+        skipped += 1;
+    }
+    false
+}
+
+/// True if `t` starts with an epilogue teardown instruction, bare `ret`, or
+/// trap — indicating a shared epilogue block rather than a callee entry.
+fn is_epilogue_or_trivial_start(
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    mode: Mode,
+    t: Va,
+    sp: fg_ir::Reg,
+    word: u64,
+    is_arm64: bool,
+) -> bool {
+    let Some(bytes) = image.at(t) else {
+        return true;
+    };
+    if !is_arm64 && bytes.starts_with(&[0, 0]) {
+        return true;
+    }
+    let Ok(insn) = arch.decode(bytes, t, mode) else {
+        return true;
+    };
+    if insn.nop || matches!(insn.flow, Flow::Return | Flow::Trap | Flow::Interrupt) {
+        return true;
+    }
+    if is_arm64 {
+        let Some(w) = arm64_word(&insn) else {
+            return true;
+        };
+        if is_arm64_aut(w)
+            || is_arm64_ldp_post(w).is_some()
+            || is_arm64_ldr_x30_post(w)
+            || is_arm64_restores_x30(w)
+            || sp_add_imm(arch, &insn, sp, 16).is_some()
+        {
+            return true;
+        }
+        return false;
+    }
+    insn.bytes.as_slice() == [0xc9]
+        || x86_pop_reg(arch, &insn, sp).is_some()
+        || sp_add_imm(arch, &insn, sp, word).is_some()
+}
+
+/// Checks whether an unconditional `EdgeKind::Jump` from `bstart`/`b` to `t`
+/// in an unwindless function `fentry` is an epilogue-verified tail call.
+#[allow(clippy::too_many_arguments)]
+fn is_epilogue_tail_call(
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    mode: Mode,
+    f: &Function,
+    fentry: Va,
+    bstart: Va,
+    b: &Block,
+    t: Va,
+    sp: Option<fg_ir::Reg>,
+    callee_saved: &[fg_ir::Reg],
+    word: u64,
+    is_arm64: bool,
+    frame_info: &LazyFrameInfo<'_>,
+    inside_other: &dyn Fn(Va, Va) -> bool,
+) -> bool {
+    let Some(sp) = sp else { return false };
+    let align = arch.insn_alignment().max(1);
+    if !t.0.is_multiple_of(align) || inside_other(t, fentry) {
+        return false;
+    }
+    if is_epilogue_or_trivial_start(image, arch, mode, t, sp, word, is_arm64) {
+        return false;
+    }
+    if !has_epilogue_before_jump(
+        image,
+        arch,
+        mode,
+        bstart,
+        b,
+        sp,
+        callee_saved,
+        word,
+        is_arm64,
+        frame_info,
+    ) {
+        return false;
+    }
+    // Reject `t` if it is still reachable from `fentry` without taking an
+    // epilogue-`jmp` edge into `t` (kills loop back-edges and shared merges).
+    let mut seen = BTreeSet::from([fentry]);
+    let mut work = vec![fentry];
+    while let Some(cur) = work.pop() {
+        let Some(cb) = f.blocks.get(&cur) else {
+            continue;
+        };
+        for &(succ, kind) in &cb.succs {
+            if kind == EdgeKind::TailCall {
+                continue;
+            }
+            if succ == t
+                && kind == EdgeKind::Jump
+                && (cur == bstart
+                    || has_epilogue_before_jump(
+                        image,
+                        arch,
+                        mode,
+                        cur,
+                        cb,
+                        sp,
+                        callee_saved,
+                        word,
+                        is_arm64,
+                        frame_info,
+                    ))
+            {
+                continue;
+            }
+            if succ == t {
+                return false;
+            }
+            if seen.insert(succ) {
+                work.push(succ);
+            }
+        }
+    }
+    true
+}
+
 /// The function's entry block is only a jump out of the function: at most two
 /// instructions ending in a jump (a landing pad such as `endbr64` or `bti`,
 /// then `jmp`), or at most four (argument set-up, then a tail call) ending in a
@@ -2501,7 +3029,14 @@ fn tail_call_facts(
 /// to the next code. A jump inside a function from its entry block, such as
 /// the one to a rotated loop's condition, goes forward over the function's own
 /// blocks (the loop body).
-fn is_thunk(image: &Image<'_>, arch: &dyn Arch, f: &Function, entry: Va, target: Va) -> bool {
+fn is_thunk(
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    mode: Mode,
+    f: &Function,
+    entry: Va,
+    target: Va,
+) -> bool {
     let Some(b) = f.blocks.get(&entry) else {
         return false;
     };
@@ -2514,17 +3049,14 @@ fn is_thunk(image: &Image<'_>, arch: &dyn Arch, f: &Function, entry: Va, target:
     b.insns <= 4
         && target >= b.end
         && f.blocks.range(..target).count() == 1
-        && only_padding(image, arch, b.end, target)
+        && only_padding(image, arch, mode, b.end, target)
 }
 
 /// Every instruction in `[from, to)` is a no-op, ending exactly at `to`.
-fn only_padding(image: &Image<'_>, arch: &dyn Arch, from: Va, to: Va) -> bool {
+fn only_padding(image: &Image<'_>, arch: &dyn Arch, mode: Mode, from: Va, to: Va) -> bool {
     let mut va = from;
     while va < to {
-        let Some(insn) = image
-            .at(va)
-            .and_then(|b| arch.decode(b, va, Mode::Native).ok())
-        else {
+        let Some(insn) = image.at(va).and_then(|b| arch.decode(b, va, mode).ok()) else {
             return false;
         };
         if !insn.nop {
@@ -2533,6 +3065,831 @@ fn only_padding(image: &Image<'_>, arch: &dyn Arch, from: Va, to: Va) -> bool {
         va = Va(va.0 + insn.len());
     }
     va == to
+}
+
+/// Post-CFG gap sweep for executable sections that lack `.eh_frame`, `.pdata`,
+/// and `.gopclntab` function coverage (design §8.1, §8.2, §12.3).
+///
+/// Runs last in `recover()`. Sections overlapped by any `.pdata` or
+/// `.gopclntab` range are skipped unconditionally. Sections with `.eh_frame`
+/// FDEs are skipped when FDEs cover at least half of known code bytes (or
+/// every non-entry recovered function), so unwind-equipped builds stay
+/// untouched while `-nounwind` builds (which still carry 1–3 CRT FDEs) are
+/// swept.
+#[allow(clippy::too_many_arguments)]
+fn sweep_facts(
+    bin: &LoadedBinary,
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    mode: Mode,
+    cfg: &Cfg,
+    entries: &BTreeMap<Va, (FactId, u32)>,
+    noret: &BTreeMap<Va, FactId>,
+    plt: &[(u64, u64)],
+    store: &FactStore,
+) -> Vec<Fact> {
+    let unwinds = unwind_ranges(store);
+    let regions = sweep_regions(bin, image, plt);
+    if regions.is_empty() {
+        return Vec::new();
+    }
+    let addr_bits = addr_bits_for(arch, mode);
+    let word = u64::from((addr_bits / 8).max(1));
+    let align = arch.insn_alignment().max(1);
+    let is_arm64 = arch.id() == fg_core::ArchId::Aarch64;
+    let sp = arch.stack_pointer();
+    let callee_saved_names: Vec<String> = arch
+        .callee_saved(image.windows)
+        .into_iter()
+        .filter(|&r| Some(r) != sp)
+        .map(|r| {
+            arch.reg_name(fg_ir::RegPart {
+                reg: r,
+                bits: addr_bits,
+            })
+        })
+        .collect();
+    let entry_va = bin.entry.as_ref().map(|e| e.value);
+    let empty_dispatch: BTreeMap<Va, Vec<Va>> = BTreeMap::new();
+    let dummy_id = FactId(0);
+
+    let mut tentative_entries: BTreeMap<Va, (FactId, u32)> = entries.clone();
+    let mut tentative_built: BTreeMap<Va, Function> = BTreeMap::new();
+    let mut tentative_reasons: BTreeMap<Va, (String, bool)> = BTreeMap::new();
+
+    // Base covered intervals (blocks, unwind ranges, PLT, non-code metadata).
+    let mut base_covered: Vec<(u64, u64)> = Vec::new();
+    for f in cfg.functions.values() {
+        for (&s, b) in &f.blocks {
+            if b.end > s {
+                base_covered.push((s.0, b.end.0));
+            }
+        }
+    }
+    for &(s, e, ..) in &unwinds {
+        if e > s {
+            base_covered.push((s.0, e.0));
+        }
+    }
+    for &(s, e) in plt {
+        if e > s {
+            base_covered.push((s, e));
+        }
+    }
+    for &(s, e) in &image.non_code {
+        if e > s {
+            base_covered.push((s, e));
+        }
+    }
+    let merged_base = merge_intervals(base_covered);
+    // Keep accepted tentative blocks sorted for fast overlap checks.
+    let mut extra_blocks: Vec<(u64, u64)> = Vec::new();
+
+    for (r_start, r_end) in regions {
+        // 1. Skip unconditionally if any `.pdata` or `.gopclntab` overlaps.
+        let has_non_eh = unwinds
+            .iter()
+            .any(|&(s, e, _, _, _, is_eh)| !is_eh && s.0 < r_end && e.0 > r_start);
+        if has_non_eh {
+            continue;
+        }
+        // 2. Skip if `.eh_frame` covers >= 50% of known code bytes, or every
+        // non-entry recovered function in this section has an FDE.
+        let fde_clipped: Vec<(u64, u64)> = unwinds
+            .iter()
+            .filter(|&&(_, _, _, _, _, is_eh)| is_eh)
+            .filter_map(|&(s, e, ..)| {
+                let a = s.0.max(r_start);
+                let b = e.0.min(r_end);
+                (a < b).then_some((a, b))
+            })
+            .collect();
+        let fde_merged = merge_intervals(fde_clipped);
+        let fde_bytes = merged_len(&fde_merged);
+        if fde_bytes > 0 {
+            let mut code_clipped = fde_merged.clone();
+            for f in cfg.functions.values() {
+                for (&s, b) in &f.blocks {
+                    let a = s.0.max(r_start);
+                    let z = b.end.0.min(r_end);
+                    if a < z {
+                        code_clipped.push((a, z));
+                    }
+                }
+            }
+            let code_bytes = merged_len(&merge_intervals(code_clipped));
+            if fde_bytes.saturating_mul(2) >= code_bytes {
+                continue;
+            }
+            let mut non_entry = 0usize;
+            let mut all_covered = true;
+            for &fe in cfg.functions.keys() {
+                if fe.0 < r_start || fe.0 >= r_end {
+                    continue;
+                }
+                if entry_va == Some(fe) || plt.iter().any(|&(a, b)| fe.0 >= a && fe.0 < b) {
+                    continue;
+                }
+                non_entry += 1;
+                if !fde_merged.iter().any(|&(a, b)| fe.0 >= a && fe.0 < b) {
+                    all_covered = false;
+                    break;
+                }
+            }
+            if non_entry > 0 && all_covered {
+                continue;
+            }
+        }
+
+        // Compute uncovered gaps in `[r_start, r_end)`.
+        let mut cursor = r_start;
+        let mut gaps = Vec::new();
+        for &(cs, ce) in &merged_base {
+            if ce <= r_start {
+                continue;
+            }
+            if cs >= r_end {
+                break;
+            }
+            if cs > cursor {
+                gaps.push((cursor, cs.min(r_end)));
+            }
+            cursor = cursor.max(ce);
+            if cursor >= r_end {
+                break;
+            }
+        }
+        if cursor < r_end {
+            gaps.push((cursor, r_end));
+        }
+
+        for (g_start, g_end) in gaps {
+            let mut va = g_start;
+            let mut at_boundary = true;
+            let mut chunk_start = g_start;
+            let mut branch_origins: BTreeMap<u64, u64> = BTreeMap::new();
+            while va < g_end {
+                let (next_va, saw_pad) = skip_padding(image, arch, mode, va, g_end, addr_bits);
+                if saw_pad {
+                    at_boundary = true;
+                }
+                va = next_va;
+                if va >= g_end {
+                    break;
+                }
+                if !va.is_multiple_of(align) {
+                    va = va.next_multiple_of(align);
+                    at_boundary = false;
+                    continue;
+                }
+                if at_boundary {
+                    chunk_start = va;
+                }
+                if tentative_entries.contains_key(&Va(va))
+                    || overlaps_any(&extra_blocks, va, va.saturating_add(1))
+                {
+                    // Skip past the contiguous covered range containing `va`.
+                    if let Some(end) = covered_end(&extra_blocks, va) {
+                        va = end.max(va.saturating_add(align));
+                        at_boundary = true;
+                    } else {
+                        va = va.saturating_add(align);
+                    }
+                    continue;
+                }
+                let matched = if at_boundary {
+                    sweep_pattern(
+                        image,
+                        arch,
+                        mode,
+                        Va(va),
+                        g_end,
+                        addr_bits,
+                        is_arm64,
+                        sp,
+                        &callee_saved_names,
+                        word,
+                    )
+                } else {
+                    None
+                };
+                if let Some((why, is_iat_thunk, has_landing_pad)) = matched {
+                    let mut origin = va;
+                    if !is_iat_thunk {
+                        let mut cur = va;
+                        for _ in 0..4 {
+                            let Some(&prev) = branch_origins.get(&cur) else {
+                                break;
+                            };
+                            if prev >= cur
+                                || tentative_entries.contains_key(&Va(prev))
+                                || overlaps_any(&extra_blocks, prev, prev.saturating_add(1))
+                            {
+                                break;
+                            }
+                            origin = prev;
+                            cur = prev;
+                        }
+                    }
+                    let backtracked = origin != va;
+                    let cand = Va(origin);
+                    let f = build(
+                        image,
+                        arch,
+                        mode,
+                        cand,
+                        &tentative_entries,
+                        noret,
+                        &cfg.tables,
+                        &empty_dispatch,
+                    );
+                    let ok = !f.blocks.is_empty()
+                        && !f.blocks.values().any(|b| b.bad_decode)
+                        && !f.blocks.iter().any(|(&s, b)| {
+                            b.end > s
+                                && (overlaps_any(&merged_base, s.0, b.end.0)
+                                    || overlaps_any(&extra_blocks, s.0, b.end.0))
+                        })
+                        && (!backtracked || f.blocks.contains_key(&Va(va)))
+                        && (is_iat_thunk
+                            || !is_degenerate_sweep_cfg(
+                                image,
+                                arch,
+                                mode,
+                                cand,
+                                &f,
+                                has_landing_pad && !backtracked,
+                            ));
+                    if ok {
+                        let advance_to = contiguous_end(cand.0, &f).max(contiguous_end(va, &f));
+                        for (&s, b) in &f.blocks {
+                            if b.end > s {
+                                extra_blocks.push((s.0, b.end.0));
+                            }
+                        }
+                        extra_blocks = merge_intervals(extra_blocks);
+                        tentative_entries.insert(cand, (dummy_id, 0));
+                        tentative_built.insert(cand, f);
+                        let reason = if backtracked {
+                            format!("shrink-wrapped entry before {why} at {}", Va(va))
+                        } else {
+                            why.to_string()
+                        };
+                        tentative_reasons.insert(cand, (reason, has_landing_pad && !backtracked));
+                        va = advance_to.max(va.saturating_add(align));
+                        at_boundary = true;
+                        continue;
+                    }
+                    if backtracked {
+                        // Never promote a shrink-wrapped interior prologue when
+                        // its early-exit ancestor failed validation.
+                        va = va.saturating_add(align);
+                        at_boundary = false;
+                        continue;
+                    }
+                }
+                // Advance to the next terminator or padding boundary.
+                let Some(bytes) = image.at(Va(va)) else {
+                    break;
+                };
+                match arch.decode(bytes, Va(va), mode) {
+                    Ok(insn) if insn.end().0 <= g_end => {
+                        if let Flow::Branch { target } = insn.flow
+                            && target.0 > va
+                            && target.0 < g_end
+                        {
+                            branch_origins.entry(target.0).or_insert(chunk_start);
+                        }
+                        at_boundary = matches!(
+                            insn.flow,
+                            Flow::Return
+                                | Flow::Jump { .. }
+                                | Flow::IndirectJump
+                                | Flow::Trap
+                                | Flow::Interrupt
+                        );
+                        va = insn.end().0;
+                    }
+                    _ => {
+                        va = va.saturating_add(align);
+                        at_boundary = false;
+                    }
+                }
+            }
+        }
+    }
+
+    if tentative_built.is_empty() {
+        return Vec::new();
+    }
+
+    // Apply `.cold` fragment gate across existing and tentative functions
+    // (mirroring `fde_facts`).
+    let mut jumpers: BTreeMap<Va, BTreeSet<Va>> = BTreeMap::new();
+    let mut existing_jumpers: BTreeSet<Va> = BTreeSet::new();
+    let mut fallen_into: BTreeSet<Va> = BTreeSet::new();
+    for (&e, f) in cfg.functions.iter().chain(&tentative_built) {
+        let from_existing = cfg.functions.contains_key(&e);
+        for (&s, b) in &f.blocks {
+            use std::ops::Bound::Excluded;
+            if s < b.end {
+                fallen_into.extend(
+                    tentative_built
+                        .range((Excluded(s), Excluded(b.end)))
+                        .map(|(&t, _)| t),
+                );
+            }
+            for &(t, k) in &b.succs {
+                if t == e || !tentative_built.contains_key(&t) {
+                    continue;
+                }
+                match k {
+                    EdgeKind::Jump | EdgeKind::CondTaken | EdgeKind::Indirect => {
+                        jumpers.entry(t).or_default().insert(e);
+                        if from_existing {
+                            existing_jumpers.insert(t);
+                        }
+                    }
+                    _ => {
+                        fallen_into.insert(t);
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(conf) = Confidence::new(SWEEP_CONFIDENCE) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (va, f) in tentative_built {
+        let Some((why, has_landing_pad)) = tentative_reasons.get(&va) else {
+            continue;
+        };
+        let is_noret = never_returns(image, arch, mode, &f, va, store, noret).is_some();
+        let split_off = is_noret
+            && ((!fallen_into.contains(&va) && jumpers.get(&va).is_some_and(|j| j.len() == 1))
+                || (*has_landing_pad && existing_jumpers.contains(&va)));
+        if split_off {
+            continue;
+        }
+        let ev = Support::new(
+            EvidenceKind::Pattern,
+            Evidence::new(format!("gap sweep matched {why}")),
+            conf,
+        )
+        .at(va);
+        let mut prov = Provenance::new(PASS_SWEEP, VERSION);
+        prov.insns = vec![va];
+        if let Ok(fact) = Fact::new(
+            Claim::IsFunction { entry: va },
+            Status::Inferred,
+            conf,
+            prov,
+            vec![ev],
+        ) {
+            out.push(fact);
+        }
+    }
+    out
+}
+
+/// Executable sections to sweep (excluding `.plt*`, `.iplt*`, `.init`, `.fini`),
+/// clipped to mapped executable segments. Falls back to `image.regions` for
+/// sectionless ELFs.
+fn sweep_regions(bin: &LoadedBinary, image: &Image<'_>, plt: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let has_exec_sections = bin.sections.iter().any(|s| s.perms.execute && s.size > 0);
+    if has_exec_sections {
+        for sec in &bin.sections {
+            if !sec.perms.execute || sec.size == 0 {
+                continue;
+            }
+            if sec.name.starts_with(".plt")
+                || sec.name.starts_with(".iplt")
+                || matches!(sec.name.as_str(), ".init" | ".fini")
+            {
+                continue;
+            }
+            let Some(va) = sec.va else { continue };
+            let end = va.0.saturating_add(sec.size);
+            if plt.contains(&(va.0, end)) {
+                continue;
+            }
+            for &(rs, rlen, _) in &image.regions {
+                let a = va.0.max(rs);
+                let b = end.min(rs.saturating_add(rlen));
+                if a < b {
+                    out.push((a, b));
+                }
+            }
+        }
+    } else {
+        for &(rs, rlen, _) in &image.regions {
+            if rlen > 0 {
+                out.push((rs, rs.saturating_add(rlen)));
+            }
+        }
+    }
+    merge_intervals(out)
+}
+
+fn merge_intervals(mut v: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    if v.is_empty() {
+        return v;
+    }
+    v.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::with_capacity(v.len());
+    for (s, e) in v {
+        if s >= e {
+            continue;
+        }
+        if let Some(last) = out.last_mut()
+            && s <= last.1
+        {
+            last.1 = last.1.max(e);
+        } else {
+            out.push((s, e));
+        }
+    }
+    out
+}
+
+fn merged_len(v: &[(u64, u64)]) -> u64 {
+    v.iter().map(|&(s, e)| e.saturating_sub(s)).sum()
+}
+
+fn overlaps_any(merged: &[(u64, u64)], start: u64, end: u64) -> bool {
+    let i = merged.partition_point(|&(_, e)| e <= start);
+    merged.get(i).is_some_and(|&(s, _)| s < end)
+}
+
+fn covered_end(merged: &[(u64, u64)], va: u64) -> Option<u64> {
+    let i = merged.partition_point(|&(_, e)| e <= va);
+    merged
+        .get(i)
+        .and_then(|&(s, e)| (s <= va && va < e).then_some(e))
+}
+
+/// End address of the contiguous run of blocks in `f` starting at `start`.
+fn contiguous_end(start: u64, f: &Function) -> u64 {
+    let mut cur = start;
+    for (&s, b) in f.blocks.range(Va(start)..) {
+        if s.0 > cur {
+            break;
+        }
+        cur = cur.max(b.end.0);
+    }
+    cur
+}
+
+/// True for GCC 32-bit identity `lea` alignment padding (`lea esi, [esi+0x0]`,
+/// `lea esi, [esi+eiz*1+0x0]`, `lea esi, cs:[esi+eiz*1+0x0]`,
+/// `lea edi, [edi+0x0]`).
+fn is_noop_lea(arch: &dyn Arch, insn: &fg_ir::Insn, addr_bits: u8) -> bool {
+    if addr_bits > 32 {
+        return false;
+    }
+    match arch.effect(insn) {
+        Effect::Move {
+            dst,
+            src:
+                fg_ir::Value::Address {
+                    addr:
+                        fg_ir::Addr {
+                            base: Some(b),
+                            index: None,
+                            disp: 0,
+                        },
+                },
+        } if dst.reg == b && dst.bits == addr_bits => true,
+        Effect::Move {
+            dst,
+            src:
+                fg_ir::Value::Address {
+                    addr:
+                        fg_ir::Addr {
+                            base: Some(b),
+                            index: Some(idx),
+                            disp: 0,
+                        },
+                },
+        } if dst.reg == b
+            && dst.bits == addr_bits
+            && idx.reg.bits == addr_bits
+            && idx.shift == 0 =>
+        {
+            insn_mnemonic(arch, insn).as_deref() == Some("lea")
+                && arch
+                    .format(insn, fg_ir::Syntax::Intel)
+                    .iter()
+                    .any(|t| t.text == "eiz")
+        }
+        _ => {
+            // `iced-x86` formats `eiz` as a register token with `memory_index()`
+            // potentially cleared or non-GPR; check tokens directly as fallback.
+            let tokens = arch.format(insn, fg_ir::Syntax::Intel);
+            let mut it = tokens.iter().filter(|t| t.kind != fg_ir::TokenKind::Space);
+            let Some(mn) = it.next() else { return false };
+            if mn.kind != fg_ir::TokenKind::Mnemonic || mn.text != "lea" {
+                return false;
+            }
+            let Some(dst) = it.next() else { return false };
+            if dst.kind != fg_ir::TokenKind::Register {
+                return false;
+            }
+            let regs: Vec<&str> = tokens
+                .iter()
+                .filter(|t| t.kind == fg_ir::TokenKind::Register)
+                .map(|t| t.text.as_str())
+                .collect();
+            matches!(regs.as_slice(), [d, b, "eiz"] if d == b)
+                && tokens
+                    .iter()
+                    .filter(|t| t.kind == fg_ir::TokenKind::Number)
+                    .all(|t| t.value == Some(0))
+        }
+    }
+}
+
+/// For x86 `push <gpr>`, returns the lowercase pushed register name (e.g.
+/// `"rbx"`, `"rbp"`, `"ebx"`). Unlike `Effect::Other::writes`, which only
+/// lists `rsp`/`esp` for `push`, this inspects the formatted operand.
+fn x86_pushed_reg(arch: &dyn Arch, insn: &fg_ir::Insn) -> Option<String> {
+    let tokens = arch.format(insn, fg_ir::Syntax::Intel);
+    let mut it = tokens.iter().filter(|t| t.kind != fg_ir::TokenKind::Space);
+    let mn = it.next()?;
+    if mn.kind != fg_ir::TokenKind::Mnemonic || mn.text != "push" {
+        return None;
+    }
+    let op = it.next()?;
+    (op.kind == fg_ir::TokenKind::Register && it.next().is_none()).then(|| op.text.clone())
+}
+
+/// Skips alignment padding starting at `va` within `[va, end)`. Returns
+/// `(new_va, skipped_any)`.
+fn skip_padding(
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    mode: Mode,
+    mut va: u64,
+    end: u64,
+    addr_bits: u8,
+) -> (u64, bool) {
+    let start = va;
+    let is_arm64 = arch.id() == fg_core::ArchId::Aarch64;
+    while va < end {
+        let Some(bytes) = image.at(Va(va)) else {
+            break;
+        };
+        let avail = &bytes[..bytes.len().min((end - va) as usize)];
+        if is_arm64 {
+            if avail.len() >= 4 && avail[..4] == [0, 0, 0, 0] {
+                va += 4;
+                continue;
+            }
+        } else {
+            if avail.starts_with(&[0, 0]) {
+                let zeros = avail.iter().take_while(|&&b| b == 0).count() as u64;
+                va += zeros;
+                continue;
+            }
+            if avail.starts_with(&[0xcc]) {
+                va += 1;
+                continue;
+            }
+        }
+        if let Ok(insn) = arch.decode(avail, Va(va), mode)
+            && insn.end().0 <= end
+            && (insn.nop || (!is_arm64 && is_noop_lea(arch, &insn, addr_bits)))
+        {
+            va = insn.end().0;
+            continue;
+        }
+        break;
+    }
+    (va, va > start)
+}
+
+/// Rejects degenerate swept CFGs that cannot represent a real function.
+fn is_degenerate_sweep_cfg(
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    mode: Mode,
+    entry: Va,
+    f: &Function,
+    has_landing_pad: bool,
+) -> bool {
+    let Some(eb) = f.blocks.get(&entry) else {
+        return true;
+    };
+    if f.blocks.len() == 1 && eb.unresolved && f.calls.is_empty() && eb.import.is_none() {
+        return true;
+    }
+    if has_landing_pad {
+        let Some(first) = image
+            .at(entry)
+            .and_then(|b| arch.decode(b, entry, mode).ok())
+        else {
+            return true;
+        };
+        let next = first.end();
+        let Some(nb) = image.at(next) else {
+            return true;
+        };
+        if arch.insn_alignment() == 1 && (nb.starts_with(&[0, 0]) || nb.starts_with(&[0xcc])) {
+            return true;
+        }
+        let Ok(second) = arch.decode(nb, next, mode) else {
+            return true;
+        };
+        if second.nop || matches!(second.flow, Flow::Trap) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Matches a compiler function-entry prologue, CET/BTI landing pad, or PE32 IAT
+/// thunk at `va`. Returns `(description, is_iat_thunk, has_landing_pad)`.
+#[allow(clippy::too_many_arguments)]
+fn sweep_pattern(
+    image: &Image<'_>,
+    arch: &dyn Arch,
+    mode: Mode,
+    va: Va,
+    gap_end: u64,
+    addr_bits: u8,
+    is_arm64: bool,
+    sp: Option<fg_ir::Reg>,
+    callee_saved_names: &[String],
+    word: u64,
+) -> Option<(&'static str, bool, bool)> {
+    let sp = sp?;
+    let bytes = image.at(va)?;
+    let avail = &bytes[..bytes.len().min((gap_end - va.0) as usize)];
+    let first = arch.decode(avail, va, mode).ok()?;
+    if first.nop || matches!(first.flow, Flow::Trap | Flow::Interrupt) {
+        return None;
+    }
+
+    // PE32 IAT import thunk (`jmp [iat_slot]`).
+    if image.windows
+        && !is_arm64
+        && first.flow == Flow::IndirectJump
+        && first
+            .mem
+            .as_ref()
+            .filter(|m| m.access == fg_ir::Access::Read)
+            .and_then(|m| m.addr)
+            .is_some_and(|slot| image.slots.contains(&slot))
+    {
+        return Some(("PE import thunk (jmp through IAT slot)", true, false));
+    }
+
+    if is_arm64 {
+        let mut has_pad = false;
+        let mut cur_insn = first;
+        for _ in 0..2 {
+            let w = arm64_word(&cur_insn)?;
+            if is_arm64_entry_hint(w) {
+                has_pad = true;
+                let cur = cur_insn.end().0;
+                if cur >= gap_end {
+                    return None;
+                }
+                cur_insn = arch.decode(image.at(Va(cur))?, Va(cur), mode).ok()?;
+            } else {
+                break;
+            }
+        }
+        let w = arm64_word(&cur_insn)?;
+        if let Some((rt, rt2)) = is_arm64_stp_pre(w) {
+            if (rt == 29 && rt2 == 30) || (rt == 30 && rt2 == 29) {
+                return Some((
+                    if has_pad {
+                        "AArch64 landing pad + stp x29, x30, [sp, #-imm]!"
+                    } else {
+                        "AArch64 stp x29, x30, [sp, #-imm]!"
+                    },
+                    false,
+                    has_pad,
+                ));
+            }
+            if (19..=30).contains(&rt) && (19..=30).contains(&rt2) {
+                return Some(("AArch64 callee-saved stp [sp, #-imm]!", false, has_pad));
+            }
+        }
+        if is_arm64_str_x30_pre(w) {
+            return Some(("AArch64 str x30, [sp, #-imm]!", false, has_pad));
+        }
+        if sp_sub_imm(arch, &cur_insn, sp, 16).is_some() {
+            return Some(("AArch64 sub sp, sp, #imm", false, has_pad));
+        }
+        if has_pad {
+            return Some(("AArch64 landing pad (bti c / paciasp)", false, true));
+        }
+        return None;
+    }
+
+    // x86 / x86-64.
+    let has_endbr = is_x86_endbr(&first);
+    let mut cur = if has_endbr { first.end().0 } else { va.0 };
+    if cur >= gap_end {
+        return None;
+    }
+    let insn0 = if has_endbr {
+        let b = image.at(Va(cur))?;
+        arch.decode(&b[..b.len().min((gap_end - cur) as usize)], Va(cur), mode)
+            .ok()?
+    } else {
+        first
+    };
+    if sp_sub_imm(arch, &insn0, sp, word).is_some() {
+        return Some((
+            if has_endbr {
+                "endbr + sub sp, imm"
+            } else {
+                "sub sp, imm"
+            },
+            false,
+            has_endbr,
+        ));
+    }
+    if let Some(pushed_name) = x86_pushed_reg(arch, &insn0) {
+        // Check `push rbp/ebp` (either `mov rbp/ebp, rsp/esp` within 0..=2
+        // straight-line instructions, or callee-saved push sequence).
+        let is_bp_push = matches!(pushed_name.as_str(), "rbp" | "ebp");
+        let is_cs_push = callee_saved_names.iter().any(|n| n == &pushed_name);
+        if is_bp_push || is_cs_push {
+            cur = insn0.end().0;
+            for step in 0..6 {
+                if cur >= gap_end {
+                    break;
+                }
+                let Some(b) = image.at(Va(cur)) else {
+                    break;
+                };
+                let Ok(ni) =
+                    arch.decode(&b[..b.len().min((gap_end - cur) as usize)], Va(cur), mode)
+                else {
+                    break;
+                };
+                if ni.flow != Flow::Next {
+                    break;
+                }
+                if is_bp_push
+                    && step < 3
+                    && let Effect::Move {
+                        dst,
+                        src: fg_ir::Value::Reg { part, .. },
+                    } = arch.effect(&ni)
+                    && arch.reg_name(dst) == pushed_name
+                    && part.reg == sp
+                    && dst.bits == addr_bits
+                {
+                    return Some((
+                        if has_endbr {
+                            "endbr + push bp; mov bp, sp"
+                        } else {
+                            "push bp; mov bp, sp"
+                        },
+                        false,
+                        has_endbr,
+                    ));
+                }
+                if sp_sub_imm(arch, &ni, sp, word).is_some() {
+                    return Some((
+                        if has_endbr {
+                            "endbr + callee-saved push + sub sp, imm"
+                        } else {
+                            "callee-saved push + sub sp, imm"
+                        },
+                        false,
+                        has_endbr,
+                    ));
+                }
+                if let Some(next_name) = x86_pushed_reg(arch, &ni)
+                    && callee_saved_names.iter().any(|n| n == &next_name)
+                {
+                    return Some((
+                        if has_endbr {
+                            "endbr + multiple callee-saved pushes"
+                        } else {
+                            "multiple callee-saved pushes"
+                        },
+                        false,
+                        has_endbr,
+                    ));
+                }
+                cur = ni.end().0;
+            }
+        }
+    }
+    if has_endbr {
+        return Some(("endbr landing pad", false, true));
+    }
+    None
 }
 
 /// Unwind ranges that are parts of another function rather than functions.

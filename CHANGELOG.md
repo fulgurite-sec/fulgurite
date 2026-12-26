@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Epilogue-verified tail calls and non-unwind gap sweep (2026-12-26)
+
+- `fg-analysis::cfg`: promotes unconditional `jmp`/`b` tail calls in callers without
+  unwind ranges when immediately preceded by a frame-teardown epilogue (`leave`,
+  callee-saved `pop`, or matching `add rsp/esp, imm` on x86/x86-64; `ldp x29, x30,
+  [sp], #imm`, `ldr x30, [sp], #imm`, `ldp`/`ldr x30` + `add sp`, or
+  `autiasp`/`autibsp` on AArch64), allowing up to three trailing non-stack
+  argument-setup instructions. Guards against x86-32 cdecl `push; call; add esp, imm;
+  jmp` cleanups, shared/epilogue-start targets, and internally reachable merge blocks,
+  and threads `mode` through `tail_call_facts`, `is_thunk`, and `only_padding`.
+- `fg-analysis::cfg`: adds a post-CFG gap sweep (`PASS_SWEEP = "cfg.sweep"`) that runs
+  last in `recover()` only inside executable sections lacking `.pdata` and
+  `.gopclntab` coverage and where `.eh_frame` covers under half of known code bytes
+  (and not every non-entry recovered function), keeping unwind-equipped builds
+  untouched (`gcc-O2`, `clang-O2`, `rust-*`, `mingw64-*`, Go) while still sweeping
+  `-nounwind` builds that retain CRT FDEs.
+- `fg-analysis::cfg`: scans uncovered gaps after alignment padding (including `int3`,
+  zero-byte inter-object padding, and 32-bit GCC identity `lea esi, [esi+0x0]` /
+  `lea esi, cs:[esi+eiz*1+0x0]`) for compiler entry prologues, `endbr`/`bti c`/`paciasp`
+  landing pads, and PE32 IAT import thunks. Tracks forward `Flow::Branch` origins to
+  backtrack shrink-wrapped prologues to their early-exit entry, speculatively runs
+  `build()` to reject `bad_decode` or overlapping candidates, and applies the `.cold`
+  single-jumper no-return fragment filter. Accepted facts are tagged
+  `Status::Inferred`, `EvidenceKind::Pattern`, `cfg.sweep`, calibrated at `0.99`
+  (`Bucket::Strong`, capped below `Certain`) from 491/491 (100.00%) measured precision
+  on the 35-binary 5-config slice (`zlib`, `bzip2`, `lua`, `sqlite`).
+
 ### AArch64 CFG, unwind-entry and effect fixes (2026-12-26)
 
 - `fg-analysis::cfg`: stops skipping leading `nop` instructions on non-signal FDEs of
