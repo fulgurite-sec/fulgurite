@@ -6,10 +6,12 @@
 //!
 //! Registers are numbered as in the encoding: `x0`–`x30` are 0–30 and the
 //! stack pointer is 31. Register 31 read as the zero register is the constant
-//! 0, and a write to it is dropped. The forms jump tables and address pairs
-//! use are described exactly (`adrp`, `adr`, `add`/`sub` in their immediate,
-//! shifted and extended forms, `movz`, `mov`, loads with an immediate,
-//! register or literal address, `b.cond`, `br`). Every other instruction of
+//! 0, and a write to it is dropped. The forms jump tables, address pairs and
+//! frame spills use are described exactly (`adrp`, `adr`, `add`/`sub` in their
+//! immediate, shifted and extended forms, `and`/`ands` immediate, `ubfm`/`sbfm`
+//! bitfield masks, extensions and shifts, `movz`, `mov`, loads with an
+//! immediate, register or literal address, frame-relative `str`/`stur`,
+//! `b.cond`, `br`/`blr` including PAC variants). Every other instruction of
 //! the base integer, load/store, branch, system and SIMD&FP classes is
 //! [`Effect::Other`] with the general-purpose registers it may write;
 //! anything else (SVE, SME, atomics) may write any register.
@@ -164,6 +166,87 @@ fn exact(name: &str, w: u32, insn: &Insn) -> Option<Effect> {
                 None => NOTHING,
             })
         }
+        "log_imm" if base == "AND" || base == "ANDS" => {
+            let n = (w >> 22) & 1;
+            let immr = (w >> 16) & 0x3f;
+            let imms = (w >> 10) & 0x3f;
+            let mask = crate::helpers::decode_bit_masks(n, imms, immr, u32::from(bits))?;
+            let flags_set = base == "ANDS";
+            let dst = if rd == 31 && !flags_set {
+                Some(RegPart { reg: Reg(SP), bits })
+            } else {
+                dst_zr(rd, bits)
+            };
+            Some(match dst {
+                Some(dst) => Effect::Binary {
+                    op: BinOp::And,
+                    dst,
+                    a: read_zr(rn, bits, false, 0),
+                    b: Value::Imm { value: mask },
+                    flags: if flags_set {
+                        Flags::Changed
+                    } else {
+                        Flags::Kept
+                    },
+                },
+                None => Effect::Other {
+                    writes: Vec::new(),
+                    all: false,
+                    flags: flags_set,
+                },
+            })
+        }
+        "bitfield" if base == "UBFM" || base == "SBFM" => {
+            let n = (w >> 22) & 1;
+            let immr = (w >> 16) & 0x3f;
+            let imms = (w >> 10) & 0x3f;
+            let width = u32::from(bits);
+            if (bits == 64 && n != 1) || (bits == 32 && (n != 0 || immr >= 32 || imms >= 32)) {
+                return None;
+            }
+            let Some(dst) = dst_zr(rd, bits) else {
+                return Some(NOTHING);
+            };
+            match base {
+                "UBFM" if immr == 0 && imms + 1 < width => Some(Effect::Binary {
+                    op: BinOp::And,
+                    dst,
+                    a: read_zr(rn, bits, false, 0),
+                    b: Value::Imm {
+                        value: (1u64 << (imms + 1)) - 1,
+                    },
+                    flags: Flags::Kept,
+                }),
+                "UBFM" if imms + 1 == immr && immr < width => Some(Effect::Binary {
+                    op: BinOp::Shl,
+                    dst,
+                    a: read_zr(rn, bits, false, 0),
+                    b: Value::Imm {
+                        value: u64::from(width - immr),
+                    },
+                    flags: Flags::Kept,
+                }),
+                "UBFM" if imms < immr && immr < width && matches!(imms, 7 | 15 | 31) => {
+                    Some(Effect::Move {
+                        dst,
+                        src: read_zr(rn, (imms + 1) as u8, false, (width - immr) as u8),
+                    })
+                }
+                "SBFM" if immr == 0 && matches!(imms, 7 | 15 | 31) && imms + 1 < width => {
+                    Some(Effect::Move {
+                        dst,
+                        src: read_zr(rn, (imms + 1) as u8, true, 0),
+                    })
+                }
+                "SBFM" if imms < immr && immr < width && matches!(imms, 7 | 15 | 31) => {
+                    Some(Effect::Move {
+                        dst,
+                        src: read_zr(rn, (imms + 1) as u8, true, (width - immr) as u8),
+                    })
+                }
+                _ => None,
+            }
+        }
         // `mov xd, xm` is `orr xd, xzr, xm`.
         "log_shift" if base == "ORR" && rn == 31 && (w >> 10) & 63 == 0 && (w >> 21) & 7 == 0 => {
             Some(match dst_zr(rd, bits) {
@@ -172,6 +255,38 @@ fn exact(name: &str, w: u32, insn: &Insn) -> Option<Effect> {
                     src: read_zr(rm, bits, false, 0),
                 },
                 None => NOTHING,
+            })
+        }
+        "ldst_pos" | "ldst_unscaled"
+            if matches!(base, "STR" | "STRB" | "STRH" | "STUR" | "STURB" | "STURH")
+                && (rn == u32::from(SP) || rn == 29) =>
+        {
+            let width = name.split('_').nth(1).unwrap_or("");
+            let src_bits: u8 = if width.starts_with("64") {
+                64
+            } else if width.starts_with("32") {
+                32
+            } else {
+                return None;
+            };
+            let bytes: u8 = match base {
+                "STRB" | "STURB" => 1,
+                "STRH" | "STURH" => 2,
+                _ => src_bits / 8,
+            };
+            let disp = if class == "ldst_pos" {
+                i64::from((w >> 10) & 0xfff) * i64::from(bytes)
+            } else {
+                crate::helpers::sext(i64::from((w >> 12) & 0x1ff), 9)
+            };
+            Some(Effect::Store {
+                addr: Addr {
+                    base: Some(x(rn)),
+                    index: None,
+                    disp,
+                },
+                bytes,
+                src: read_zr(rd, src_bits, false, 0),
             })
         }
         "ldst_pos" | "ldst_regoff" | "ldst_unscaled" | "loadlit"
@@ -261,12 +376,16 @@ fn exact(name: &str, w: u32, insn: &Insn) -> Option<Effect> {
                 _ => Cond::Other,
             },
         }),
-        "branch_reg" if base == "BR" => Some(Effect::Jump {
-            target: read_zr(rn, 64, false, 0),
-        }),
-        "branch_reg" if base == "BLR" => Some(Effect::Call {
-            target: read_zr(rn, 64, false, 0),
-        }),
+        "branch_reg" if matches!(base, "BR" | "BRAA" | "BRAAZ" | "BRAB" | "BRABZ") => {
+            Some(Effect::Jump {
+                target: read_zr(rn, 64, false, 0),
+            })
+        }
+        "branch_reg" if matches!(base, "BLR" | "BLRAA" | "BLRAAZ" | "BLRAB" | "BLRABZ") => {
+            Some(Effect::Call {
+                target: read_zr(rn, 64, false, 0),
+            })
+        }
         _ => None,
     }
 }
