@@ -754,3 +754,275 @@ fn go_stripped_binaries_across_architectures() {
         );
     }
 }
+
+/// Regression tests for AArch64 CFG and xref recovery:
+/// 1. `ld.lld` in-place `nop; adr` relaxation at `func + 0` (both called and
+///    uncalled FDE functions at `-O0` and `-O2`) must not miss `func + 0` or
+///    create a duplicate function at `func + 4`.
+/// 2. Cross-block hoisted `adrp` + `add` pairs in a `-nounwind` build must
+///    recover callback targets and emit `XrefKind::Address` references.
+/// 3. 5-instruction BTI `abort@plt` stubs must stop Round 1 fallthrough in a
+///    `-nounwind` build so the function immediately following `bl abort@plt` is
+///    not swallowed.
+/// 4. Masked switches (`switch (x & 7)`) and `-O0` frame-spilled switches on
+///    AArch64 must resolve cleanly.
+#[test]
+fn aarch64_linker_relaxation_hoisted_adrp_and_masked_switch() {
+    let Some(lld) = rust_lld() else {
+        eprintln!("note: rust-lld not found; skipped");
+        return;
+    };
+    let dir = out_dir().join("aarch64_gaps");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    };
+    let run = |cmd: &mut Command| matches!(cmd.status(), Ok(s) if s.success());
+    let cc = |src: &Path, obj: &Path, flags: &[&str]| {
+        run(Command::new("clang")
+            .args([
+                "--target=aarch64-linux-gnu",
+                "-ffreestanding",
+                "-fno-builtin",
+                "-nostdlib",
+                "-c",
+                "-o",
+            ])
+            .arg(obj)
+            .args(flags)
+            .arg(src))
+    };
+
+    let dep_c = write("dep.c", AARCH64_LIBRARY);
+    let dep_o = dir.join("dep.o");
+    let libdep = dir.join("libdep.so");
+    if !cc(
+        &dep_c,
+        &dep_o,
+        &["-O2", "-fPIC", "-mbranch-protection=standard"],
+    ) || !run(Command::new(&lld)
+        .args(["-flavor", "gnu", "-shared", "-soname", "libdep.so", "-o"])
+        .arg(&libdep)
+        .arg(&dep_o))
+    {
+        eprintln!("note: clang cannot build for AArch64; skipped");
+        return;
+    }
+
+    // Part 1 & 4: `ld.lld` `nop; adr` relaxation at `func + 0` (both called
+    // and uncalled FDE functions) plus a masked `switch (x & 7)` at `-O0` and `-O2`.
+    let relax_c = write(
+        "relax.c",
+        r#"
+extern int dep_value(int);
+static const unsigned crc_table[4] = {1, 2, 3, 4};
+const char *file_name;
+int ignore_epipe;
+
+__attribute__((noinline)) const unsigned *get_crc_table(void) { return crc_table; }
+__attribute__((noinline)) void close_stdout_set_file_name(const char *f) { file_name = f; }
+__attribute__((noinline)) void close_stdout_set_ignore_EPIPE(int v) { ignore_epipe = v; }
+__attribute__((noinline)) int get_ignore_epipe(void) { return ignore_epipe; }
+
+__attribute__((noinline)) int masked_switch(int x, int v) {
+    switch (x & 7) {
+    case 0: return dep_value(v) + 1;
+    case 1: return v * 3 + 2;
+    case 2: return dep_value(v ^ 5);
+    case 3: return v - 11;
+    case 4: return dep_value(v + 7) * 2;
+    case 5: return (v << 2) ^ 9;
+    case 6: return dep_value(v - 3) + v;
+    default: return v + 19;
+    }
+}
+
+int _start(int x) {
+    return get_ignore_epipe() + masked_switch(x, ignore_epipe);
+}
+"#,
+    );
+    for opt in ["-O0", "-O2"] {
+        let obj = dir.join(format!("relax{opt}.o"));
+        let exe = dir.join(format!("relax{opt}"));
+        assert!(
+            cc(
+                &relax_c,
+                &obj,
+                &[opt, "-fPIE", "-fasynchronous-unwind-tables"]
+            ),
+            "relax{opt}: compile"
+        );
+        assert!(
+            run(Command::new(&lld)
+                .args([
+                    "-flavor",
+                    "gnu",
+                    "-pie",
+                    "--eh-frame-hdr",
+                    "-e",
+                    "_start",
+                    "-o"
+                ])
+                .arg(&exe)
+                .arg(&obj)
+                .arg(&libdep)),
+            "relax{opt}: link"
+        );
+        let bytes = std::fs::read(&exe).unwrap();
+        let s = score(&bytes);
+        assert!(
+            s.missed.is_empty(),
+            "relax{opt}: missed {:?} at {:x?}",
+            s.missed_names,
+            s.missed
+        );
+        assert!(s.extra.is_empty(), "relax{opt}: extra {:x?}", s.extra);
+        assert!(
+            s.unresolved.is_empty(),
+            "relax{opt}: unresolved {:?}",
+            s.unresolved
+        );
+    }
+
+    // Part 2 & 3: Cross-block hoisted `adrp` + `add` (no unwind tables) and
+    // 5-instruction BTI `abort@plt` stub followed immediately by another function.
+    let split_s = write(
+        "split.s",
+        r#"
+    .text
+    .p2align 2
+    .globl _start
+    .type _start, @function
+_start:
+    bti c
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x8, cb_a
+    cbz x0, .Lelse
+    add x0, x8, :lo12:cb_a
+    b .Lcall
+.Lelse:
+    add x0, x8, :lo12:cb_b
+.Lcall:
+    blr x0
+    bl die_here
+    ldp x29, x30, [sp], #16
+    ret
+
+    .p2align 2
+    .type die_here, @function
+die_here:
+    bti c
+    bl abort
+
+    .p2align 2
+    .type after_die, @function
+after_die:
+    bti c
+    mov w0, #7
+    ret
+
+    .p2align 2
+    .type cb_a, @function
+cb_a:
+    bti c
+    bl after_die
+    add w0, w0, #1
+    ret
+
+    .p2align 2
+    .type cb_b, @function
+cb_b:
+    bti c
+    mov w0, #2
+    ret
+"#,
+    );
+    let split_o = dir.join("split.o");
+    let split_exe = dir.join("split");
+    assert!(
+        cc(
+            &split_s,
+            &split_o,
+            &[
+                "-fno-asynchronous-unwind-tables",
+                "-fno-unwind-tables",
+                "-mbranch-protection=standard"
+            ]
+        ),
+        "split: assemble"
+    );
+    assert!(
+        run(Command::new(&lld)
+            .args([
+                "-flavor",
+                "gnu",
+                "-pie",
+                "-z",
+                "force-bti",
+                "-e",
+                "_start",
+                "-o"
+            ])
+            .arg(&split_exe)
+            .arg(&split_o)
+            .arg(&libdep)),
+        "split: link"
+    );
+    let bytes = std::fs::read(&split_exe).unwrap();
+    let s = score(&bytes);
+    assert!(
+        s.missed.is_empty(),
+        "split: missed {:?} at {:x?}",
+        s.missed_names,
+        s.missed
+    );
+    assert!(s.extra.is_empty(), "split: extra {:x?}", s.extra);
+    assert!(
+        s.no_return.contains("die_here"),
+        "split: die_here should be no-return: {:?}",
+        s.no_return
+    );
+
+    // Cross-block `adrp` + `add` references must also appear in `fg_analysis::xrefs`.
+    let bin = fg_loader::load(&bytes, &LoadOptions::default()).unwrap();
+    let mut stripped = bin.clone();
+    stripped
+        .symbols
+        .retain(|sym| sym.table != SymbolTable::Static);
+    let mut store = fg_facts::FactStore::new();
+    fg_analysis::seeds::add_seed_facts(&stripped, &mut store).unwrap();
+    let cfg = fg_analysis::cfg::recover(
+        &stripped,
+        &bytes,
+        &fg_arch_arm64::ARM64,
+        fg_ir::Mode::Native,
+        &mut store,
+    )
+    .unwrap();
+    let xrefs = fg_analysis::xrefs::collect(
+        &stripped,
+        &bytes,
+        &fg_arch_arm64::ARM64,
+        fg_ir::Mode::Native,
+        &cfg,
+    );
+    for name in ["cb_a", "cb_b"] {
+        let va = bin
+            .symbols
+            .iter()
+            .find(|sym| sym.defined && sym.name == name)
+            .map(|sym| sym.va)
+            .unwrap();
+        assert!(
+            xrefs
+                .to(va)
+                .iter()
+                .any(|r| r.kind == fg_analysis::xrefs::XrefKind::Address),
+            "split: xrefs missing Address ref to {name} ({va})"
+        );
+    }
+}

@@ -63,6 +63,13 @@ fn value(v: &Value) -> String {
 fn named(e: &Effect) -> String {
     match e {
         Effect::Move { dst, src } => format!("{} = {}", r(*dst), value(src)),
+        Effect::Store {
+            addr: a,
+            bytes,
+            src,
+        } => {
+            format!("{bytes}[{}] = {}", addr(a), value(src))
+        }
         Effect::Binary {
             op,
             dst,
@@ -132,6 +139,41 @@ fn anything_else_says_what_it_writes() {
     // A SIMD add writes no general register; an SVE one is not described.
     assert_eq!(effect(0x4ea1_8400), "other [] all=false flags=false");
     assert_eq!(effect(0x04a1_0000), "other [] all=true flags=true");
+}
+
+#[test]
+fn logical_bitfield_frame_stores_and_pac_branches() {
+    // and w8, w0, #0x7; and x8, x0, #0xff; and sp, x0, #0xfffffffffffffff0
+    assert_eq!(effect(0x1200_0808), "w8 = w0<<0 And 0x7 (Kept)");
+    assert_eq!(effect(0x9240_1c08), "x8 = x0<<0 And 0xff (Kept)");
+    assert_eq!(
+        effect(0x927c_ec1f),
+        "sp = x0<<0 And 0xfffffffffffffff0 (Kept)"
+    );
+    // ands x8, x0, #0x7 updates flags; tst x0, #0x1 (ands xzr) writes no reg.
+    assert_eq!(effect(0xf240_0808), "x8 = x0<<0 And 0x7 (Changed)");
+    assert_eq!(effect(0xf240_001f), "other [] all=false flags=true");
+
+    // ubfx w8, w0, #0, #3; uxtb w8, w0; lsl x8, x0, #2; ubfiz x8, x0, #2, #8
+    assert_eq!(effect(0x5300_0808), "w8 = w0<<0 And 0x7 (Kept)");
+    assert_eq!(effect(0x5300_1c08), "w8 = w0<<0 And 0xff (Kept)");
+    assert_eq!(effect(0xd37e_f408), "x8 = x0<<0 Shl 0x2 (Kept)");
+    assert_eq!(effect(0xd37e_1c08), "x8 = w0<<2");
+
+    // sxtw x8, w0; sbfiz x8, x0, #4, #32
+    assert_eq!(effect(0x9340_7c08), "x8 = sw0<<0");
+    assert_eq!(effect(0x937c_7c08), "x8 = sw0<<4");
+
+    // Frame-relative spills: str w0, [sp, #8]; stur x1, [x29, #-16]; str wzr, [sp, #4]
+    assert_eq!(effect(0xb900_0be0), "4[sp+0x8] = w0<<0");
+    assert_eq!(effect(0xf81f_03a1), "8[x29+0xfffffffffffffff0] = x1<<0");
+    assert_eq!(effect(0xb900_07ff), "4[sp+0x4] = 0x0");
+    // Non-frame store stays Effect::Other.
+    assert_eq!(effect(0xf900_0020), "other [] all=false flags=false");
+
+    // PAC register branches: braa x17, x16; blraa x8, x9
+    assert_eq!(effect(0xd71f_0a30), "jmp x17<<0");
+    assert_eq!(effect(0xd73f_0909), "call x8<<0");
 }
 
 #[test]

@@ -250,6 +250,11 @@ pub fn collect(bin: &LoadedBinary, file: &[u8], arch: &dyn Arch, mode: Mode, cfg
     let mut insn_ranges: Vec<(u64, u64)> = Vec::new();
     for (&entry, f) in &cfg.functions {
         let calls: BTreeSet<(Va, Va)> = f.calls.iter().copied().collect();
+        let known_in = if arch.address_pairs() && f.blocks.len() > 1 {
+            crate::cfg::block_known_inputs(&code, f, entry)
+        } else {
+            BTreeMap::new()
+        };
         for (&start, b) in &f.blocks {
             let mut push = |from: Va, to: Va, kind: XrefKind, via: Via, certain: bool| {
                 refs.push(Xref {
@@ -262,6 +267,11 @@ pub fn collect(bin: &LoadedBinary, file: &[u8], arch: &dyn Arch, mode: Mode, cfg
                 });
             };
             let mut t = Tracker::forgetting_integers(code.addr_bits);
+            if let Some(known) = known_in.get(&start) {
+                for (&r, &k) in known {
+                    t.assume(r, k);
+                }
+            }
             let mut va = start;
             for _ in 0..b.insns {
                 let Some(bytes) = image.at(va) else { break };

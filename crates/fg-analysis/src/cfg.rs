@@ -456,10 +456,14 @@ impl<'a> Image<'a> {
 
     /// Whether a call to `target` never returns: `target` is a stub (a PLT entry,
     /// an import thunk) whose jump goes through the slot of a [`NO_RETURN`]
-    /// import, after at most two no-op or landing-pad instructions.
+    /// import, after at most five setup or landing-pad instructions (covering
+    /// x86 CET stubs and AArch64 4–6 instruction PLT / BTI / PAC stubs).
     fn stub_never_returns(&self, arch: &dyn Arch, target: Va) -> bool {
         let mut va = target;
-        for _ in 0..3 {
+        let mut regs = arch
+            .address_pairs()
+            .then(|| crate::track::Tracker::forgetting_integers(64));
+        for _ in 0..6 {
             let Some(insn) = self
                 .at(va)
                 .and_then(|b| arch.decode(b, va, Mode::Native).ok())
@@ -468,13 +472,32 @@ impl<'a> Image<'a> {
             };
             match insn.flow {
                 Flow::IndirectJump => {
-                    return insn
+                    let slot = insn
                         .mem
                         .as_ref()
+                        .filter(|m| m.access == fg_ir::Access::Read)
                         .and_then(|m| m.addr)
-                        .is_some_and(|slot| self.no_return_slots.contains(&slot));
+                        .or_else(|| {
+                            let t = regs.as_mut()?;
+                            let Effect::Jump { target } = arch.effect(&insn) else {
+                                return None;
+                            };
+                            let crate::track::Sym::Load { addr, .. } = t.value(&target) else {
+                                return None;
+                            };
+                            let crate::track::Sym::Const(s) = *addr else {
+                                return None;
+                            };
+                            Some(Va(s))
+                        });
+                    return slot.is_some_and(|s| self.no_return_slots.contains(&s));
                 }
-                Flow::Next => va = Va(va.0 + insn.len()),
+                Flow::Next => {
+                    if let Some(t) = regs.as_mut() {
+                        t.step(va, &arch.effect(&insn), None);
+                    }
+                    va = Va(va.0 + insn.len());
+                }
                 _ => return false,
             }
         }
@@ -590,7 +613,7 @@ pub fn recover(
     let plt: Vec<(u64, u64)> = bin
         .sections
         .iter()
-        .filter(|s| matches!(s.name.as_str(), ".plt" | ".plt.sec" | ".plt.got"))
+        .filter(|s| s.name.starts_with(".plt") || s.name.starts_with(".iplt"))
         .filter_map(|s| s.va.map(|v| (v.0, v.0.saturating_add(s.size))))
         .collect();
     let mut cfg = Cfg::default();
@@ -873,6 +896,14 @@ fn build(
             let mut computed_slot = None;
             if let Some(t) = regs.as_mut() {
                 let e = arch.effect(&insn);
+                let before = match &e {
+                    Effect::Binary {
+                        a: fg_ir::Value::Reg { part, .. },
+                        b: fg_ir::Value::Imm { .. },
+                        ..
+                    } => t.reg(part.reg).cloned(),
+                    _ => None,
+                };
                 if let Effect::Jump { target } = &e
                     && let crate::track::Sym::Load { addr, .. } = t.value(target)
                     && let crate::track::Sym::Const(s) = *addr
@@ -884,7 +915,14 @@ fn build(
                 } else {
                     t.step(va, &e, None);
                 }
-                if let Effect::Binary { dst, .. } = &e
+                if let Effect::Binary {
+                    op: fg_ir::BinOp::Add | fg_ir::BinOp::Sub,
+                    dst,
+                    a: fg_ir::Value::Reg { .. },
+                    b: fg_ir::Value::Imm { .. },
+                    ..
+                } = &e
+                    && matches!(before, Some(crate::track::Sym::Const(_)))
                     && let Some(&crate::track::Sym::Const(a)) = t.reg(dst.reg)
                     && image.at(Va(a)).is_some()
                 {
@@ -1053,6 +1091,104 @@ fn build(
             }
         }
         f.blocks.insert(start, block);
+    }
+    if pairs && f.blocks.len() > 1 {
+        let code = Code {
+            image,
+            arch,
+            mode,
+            addr_bits: 64,
+            kept,
+        };
+        let ins = block_known_inputs(&code, &f, entry);
+        let mut added_refs = false;
+        for (&bstart, b) in &mut f.blocks {
+            let Some(known) = ins.get(&bstart).filter(|m| !m.is_empty()) else {
+                continue;
+            };
+            let mut t = crate::track::Tracker::forgetting_integers(64);
+            for (&r, &k) in known {
+                t.assume(r, k);
+            }
+            let mut va = bstart;
+            while va < b.end {
+                let Some(insn) = image.at(va).and_then(|x| arch.decode(x, va, mode).ok()) else {
+                    break;
+                };
+                let e = arch.effect(&insn);
+                let before = match &e {
+                    Effect::Binary {
+                        a: fg_ir::Value::Reg { part, .. },
+                        b: fg_ir::Value::Imm { .. },
+                        ..
+                    } => t.reg(part.reg).cloned(),
+                    _ => None,
+                };
+                let computed_slot = match &e {
+                    Effect::Jump { target } | Effect::Call { target } => match t.value(target) {
+                        crate::track::Sym::Load { addr, .. } => match *addr {
+                            crate::track::Sym::Const(s) => Some(Va(s)),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(slot) = computed_slot {
+                    match insn.flow {
+                        Flow::IndirectJump if va == b.last && b.import.is_none() => {
+                            if let Some(&target) = image.local_slots.get(&slot)
+                                && !f.through_slots.contains_key(&va)
+                            {
+                                f.calls.push((va, target));
+                                f.through_slots.insert(va, (slot, true));
+                                b.unresolved = false;
+                                let k = if target == entry {
+                                    EdgeKind::Jump
+                                } else {
+                                    EdgeKind::TailCall
+                                };
+                                b.succs.push((target, k));
+                            } else if image.slots.contains(&slot) {
+                                b.import = Some(slot);
+                                b.unresolved = false;
+                            }
+                        }
+                        Flow::IndirectCall if !f.through_slots.contains_key(&va) => {
+                            if let Some(&target) = image.local_slots.get(&slot) {
+                                f.calls.push((va, target));
+                                f.through_slots.insert(va, (slot, false));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if insn.flow.is_call() {
+                    code.call(&mut t, &insn);
+                } else {
+                    t.step(va, &e, None);
+                }
+                if let Effect::Binary {
+                    op: fg_ir::BinOp::Add | fg_ir::BinOp::Sub,
+                    dst,
+                    a: fg_ir::Value::Reg { .. },
+                    b: fg_ir::Value::Imm { .. },
+                    ..
+                } = &e
+                    && matches!(before, Some(crate::track::Sym::Const(_)))
+                    && let Some(&crate::track::Sym::Const(a)) = t.reg(dst.reg)
+                    && image.at(Va(a)).is_some()
+                {
+                    f.addr_refs.push((va, Va(a)));
+                    added_refs = true;
+                }
+                va = insn.end();
+            }
+        }
+        if added_refs {
+            f.addr_refs.sort_unstable();
+            f.addr_refs.dedup();
+        }
     }
     f
 }
@@ -1599,6 +1735,18 @@ pub(crate) struct Code<'a> {
 }
 
 impl Code<'_> {
+    /// True if `insn` writes memory other than a tracked [`Effect::Store`]
+    /// frame spill, checking both `insn.mem` (x86) and `arch.mem_addr` (AArch64).
+    fn writes_untracked_memory(&self, insn: &fg_ir::Insn, e: &Effect) -> bool {
+        !matches!(e, Effect::Store { .. })
+            && (insn.mem.as_ref().is_some_and(|m| {
+                matches!(m.access, fg_ir::Access::Write | fg_ir::Access::ReadWrite)
+            }) || self
+                .arch
+                .mem_addr(insn)
+                .is_some_and(|(_, a)| matches!(a, fg_ir::Access::Write | fg_ir::Access::ReadWrite)))
+    }
+
     /// A call: the registers it does not preserve become unknown. A call to
     /// a PC thunk (`__x86.get_pc_thunk.bx`: `mov ebx, [esp]; ret`) sets its
     /// register to the return address, which 32-bit PIC code then turns into
@@ -1771,11 +1919,7 @@ fn follow(
             if insn.flow.is_call() {
                 code.call(&mut t, &insn);
             } else {
-                if !matches!(e, Effect::Store { .. })
-                    && insn.mem.as_ref().is_some_and(|m| {
-                        matches!(m.access, fg_ir::Access::Write | fg_ir::Access::ReadWrite)
-                    })
-                {
+                if code.writes_untracked_memory(&insn, &e) {
                     t.clobber_memory();
                 }
                 t.step(va, &e, taken);
@@ -1786,17 +1930,16 @@ fn follow(
     None
 }
 
-/// What is known of each register on every path from the function's entry to
-/// the block at `at`: the same address, or a value that fits in fewer bits (a
-/// forward pass to a fixed point: a fact stays at a block only while every
+/// What is known of each register at the entry of every block reachable from
+/// `entry` on every path: the same address, or a value that fits in fewer bits
+/// (a forward pass to a fixed point: a fact stays at a block only while every
 /// predecessor agrees). Integer constants are left out, as by
 /// [`crate::track::Tracker::forgetting_integers`].
-fn known_at(
+pub(crate) fn block_known_inputs(
     code: &Code<'_>,
     f: &Function,
     entry: Va,
-    at: Va,
-) -> BTreeMap<fg_ir::Reg, crate::track::Known> {
+) -> BTreeMap<Va, BTreeMap<fg_ir::Reg, crate::track::Known>> {
     let Code {
         image, arch, mode, ..
     } = *code;
@@ -1852,7 +1995,20 @@ fn known_at(
             }
         }
     }
-    ins.remove(&at).unwrap_or_default()
+    ins
+}
+
+/// What is known of each register on every path from the function's entry to
+/// the block at `at`.
+fn known_at(
+    code: &Code<'_>,
+    f: &Function,
+    entry: Va,
+    at: Va,
+) -> BTreeMap<fg_ir::Reg, crate::track::Known> {
+    block_known_inputs(code, f, entry)
+        .remove(&at)
+        .unwrap_or_default()
 }
 
 /// Every address some recovered function reaches as a block.
@@ -1935,26 +2091,37 @@ fn fde_facts(
         if !is_eh_frame || mid_frame || plt.contains(&(start.0, end.0)) {
             continue;
         }
-        // Skip leading padding to the first real instruction.
+        // A non-signal FDE whose `pc_begin` is already an accepted function
+        // entry is already accounted for (e.g. an AArch64 function whose first
+        // instruction was relaxed in place to `nop; adr`).
+        if !signal && entries.contains_key(&start) {
+            continue;
+        }
+        // Skip leading padding on signal trampolines (whose FDE starts one
+        // instruction unit early by convention) and on byte-aligned
+        // variable-length architectures (x86 assembly with `.p2align` inside
+        // `.cfi_startproc`). On aligned fixed-width architectures such as
+        // AArch64, linkers relax `adrp+add`/`adrp+ldr`/TLS sequences at
+        // `pc_begin` in place to `nop; adr`, so `start` itself is the entry.
         let mut va = start;
         let mut pad = 0u64;
-        while va < end {
-            let Some(insn) = image.at(va).and_then(|b| arch.decode(b, va, mode).ok()) else {
-                break;
-            };
-            if !insn.nop {
-                break;
+        if signal || arch.insn_alignment() == 1 {
+            while va < end {
+                let Some(insn) = image.at(va).and_then(|b| arch.decode(b, va, mode).ok()) else {
+                    break;
+                };
+                if !insn.nop {
+                    break;
+                }
+                pad += insn.len();
+                va = Va(va.0 + insn.len());
             }
-            pad += insn.len();
-            va = Va(va.0 + insn.len());
-        }
-        // A signal trampoline's FDE starts one instruction unit early by
-        // convention. On AArch64 that unit is a `nop`, skipped above; on x86
-        // glibc defines `pc_begin = __restore_rt - 1`, a byte that can sit
-        // inside the padding before it.
-        if signal && va == start && arch.insn_alignment() == 1 {
-            va = Va(start.0 + 1);
-            pad = 1;
+            // On x86 glibc defines `pc_begin = __restore_rt - 1`, a byte that
+            // can sit inside the padding before it.
+            if signal && va == start && arch.insn_alignment() == 1 {
+                va = Va(start.0 + 1);
+                pad = 1;
+            }
         }
         if va >= end || entries.contains_key(&va) {
             continue;
@@ -2567,11 +2734,7 @@ fn indirect_table_base(
                 if insn.flow.is_call() {
                     code.call(&mut t, &insn);
                 } else {
-                    if !matches!(e, Effect::Store { .. })
-                        && insn.mem.as_ref().is_some_and(|m| {
-                            matches!(m.access, fg_ir::Access::Write | fg_ir::Access::ReadWrite)
-                        })
-                    {
+                    if code.writes_untracked_memory(&insn, &e) {
                         t.clobber_memory();
                     }
                     t.step(va, &e, taken);

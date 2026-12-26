@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### AArch64 CFG, unwind-entry and effect fixes (2026-12-26)
+
+- `fg-analysis::cfg`: stops skipping leading `nop` instructions on non-signal FDEs of
+  aligned fixed-width architectures (AArch64) and skips any non-signal FDE whose
+  `pc_begin` is already an accepted function entry. Fixes `ld.lld` in-place
+  `adrp+add`/`adrp+ldr`/TLS relaxations (`nop; adr`) at `func + 0` that previously
+  shifted uncalled functions by 4 bytes (`+1` miss and `+1` extra) and created
+  duplicate `+4` entries inside already-called functions.
+- `fg-analysis::cfg`: broadens PLT section exclusion to `.plt*` and `.iplt*` (matching
+  `xtask measure`), extends `stub_never_returns` to 6 instructions with AArch64
+  address-pair tracking (covering 4–6 instruction PLT, BTI, and PAC stubs so
+  `bl abort@plt` / `bl exit@plt` terminate blocks on the first pass), and checks
+  `arch.mem_addr` alongside `insn.mem` when invalidating spilled stack slots on
+  non-frame stores.
+- `fg-analysis::cfg`, `fg-analysis::xrefs`: propagates dominating `Known` register
+  values (`block_known_inputs`) across basic blocks on address-pair architectures so
+  cross-block hoisted `adrp` + `add`/`sub` and `adrp` + `ldr` + `br`/`blr` pairs
+  recover code pointers, GOT slots, and xrefs; restricts `cfg::build` binary
+  `addr_refs` to `Add`/`Sub` of a known base constant and an immediate.
+- `fg-arch-arm64`: adds exact `Effect` descriptions for logical-immediate `and`/`ands`,
+  `ubfm`/`sbfm` bitfield masks/shifts/extensions (`ubfx`, `uxtb`, `uxth`, `lsl`,
+  `ubfiz`, `sxtb`, `sxth`, `sxtw`, `sbfiz`), frame-relative `str`/`stur` spills
+  (`[sp/x29 + disp]`), and PAC register branches (`braa`/`brab`/`blraa`/`blrab`).
+
 ### Go pclntab function and symbol recovery (2026-12-26)
 
 - `fg-loader`: parses Go 1.2–1.27+ runtime PC/line tables (`pclntab`, magics
