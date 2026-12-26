@@ -244,7 +244,7 @@ pub(crate) fn read(
         let full_end_off = hdr
             .nfunc
             .checked_mul(2)
-            .and_then(&read_ftab)
+            .and_then(read_ftab)
             .or_else(|| read_ftab(count * 2));
         match resolve_text_map(
             view,
