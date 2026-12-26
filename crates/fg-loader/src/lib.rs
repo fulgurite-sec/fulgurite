@@ -15,6 +15,7 @@
 
 pub mod elf;
 mod error;
+mod gopclntab;
 pub mod mitigation;
 mod model;
 pub mod pe;

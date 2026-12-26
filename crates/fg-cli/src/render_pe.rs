@@ -338,13 +338,21 @@ pub fn summary(o: &mut String, b: &LoadedBinary, pe: &PeInfo) {
         .iter()
         .filter(|s| s.table == SymbolTable::Coff)
         .count();
+    let gopclntab = b
+        .symbols
+        .iter()
+        .filter(|s| s.table == SymbolTable::GoPclntab)
+        .count();
     let _ = writeln!(
         o,
         "Symbols          {}",
-        if coff > 0 {
-            format!("{coff} COFF symbols (`fulg symbols`)")
-        } else {
-            "none in the file (stripped; MSVC keeps them in the PDB)".to_string()
+        match (coff, gopclntab) {
+            (c, g) if c > 0 && g > 0 => {
+                format!("{c} COFF symbols, {g} Go pclntab symbols (`fulg symbols`)")
+            }
+            (c, _) if c > 0 => format!("{c} COFF symbols (`fulg symbols`)"),
+            (_, g) if g > 0 => format!("{g} Go pclntab symbols (`fulg symbols`)"),
+            _ => "none in the file (stripped; MSVC keeps them in the PDB)".to_string(),
         }
     );
     if let Some(t) = &pe.tls {

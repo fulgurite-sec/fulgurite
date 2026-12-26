@@ -172,6 +172,11 @@ pub(crate) struct Image<'a> {
     reloc_ptrs: BTreeMap<u64, u64>,
     /// `PT_GNU_RELRO` ranges: writable while relocations apply, read-only after.
     relro: Vec<(u64, u64)>,
+    /// Format metadata mapped inside an executable segment (ELF file header,
+    /// program header table, `PT_NOTE`, `PT_INTERP`, `PT_DYNAMIC`,
+    /// `PT_GNU_EH_FRAME`): never functions, even when an executable `PT_LOAD`
+    /// starts at file offset 0.
+    non_code: Vec<(u64, u64)>,
     /// Bytes of the segments that are not executable, by address.
     data: Vec<(u64, u64, &'a [u8])>,
     /// True for a PE file: Microsoft's calling convention.
@@ -304,6 +309,58 @@ impl<'a> Image<'a> {
                     .collect()
             })
             .unwrap_or_default();
+        let mut non_code = Vec::new();
+        if let Some(elf) = bin.elf() {
+            use fg_loader::elf::consts::{
+                PT_DYNAMIC, PT_GNU_EH_FRAME, PT_INTERP, PT_NOTE, PT_PHDR,
+            };
+            for seg in bin
+                .segments
+                .iter()
+                .filter(|s| s.perms.execute && s.file_offset.0 == 0 && s.file_size > 0)
+            {
+                let ehsize = u64::from(elf.header.e_ehsize.value);
+                if ehsize > 0 {
+                    non_code.push((seg.va.0, seg.va.0.saturating_add(ehsize)));
+                }
+                let phoff = elf.header.e_phoff.value;
+                let phsize =
+                    u64::from(elf.phnum).saturating_mul(u64::from(elf.header.e_phentsize.value));
+                if phsize > 0
+                    && phoff
+                        .checked_add(phsize)
+                        .is_some_and(|e| e <= seg.file_size)
+                {
+                    let va = seg.va.0.saturating_add(phoff);
+                    non_code.push((va, va.saturating_add(phsize)));
+                }
+                let shoff = elf.header.e_shoff.value;
+                let shsize = elf
+                    .shnum
+                    .saturating_mul(u64::from(elf.header.e_shentsize.value));
+                if shsize > 0
+                    && shoff
+                        .checked_add(shsize)
+                        .is_some_and(|e| e <= seg.file_size)
+                {
+                    let va = seg.va.0.saturating_add(shoff);
+                    non_code.push((va, va.saturating_add(shsize)));
+                }
+            }
+            for p in &elf.program_headers {
+                if p.p_memsz.value > 0
+                    && matches!(
+                        p.p_type.value,
+                        PT_PHDR | PT_INTERP | PT_NOTE | PT_DYNAMIC | PT_GNU_EH_FRAME | PT_GNU_RELRO
+                    )
+                {
+                    non_code.push((
+                        p.p_vaddr.value,
+                        p.p_vaddr.value.saturating_add(p.p_memsz.value),
+                    ));
+                }
+            }
+        }
         let relocated = bin
             .relocations
             .iter()
@@ -389,6 +446,7 @@ impl<'a> Image<'a> {
             reloc_values,
             reloc_ptrs,
             relro,
+            non_code,
             data,
             windows: bin.format == fg_loader::Format::Pe,
             fixed: bin.kind == fg_loader::BinaryKind::Executable
@@ -468,10 +526,16 @@ impl<'a> Image<'a> {
     }
 
     /// True if the code at `va` starts with an instruction that decodes and is
-    /// not padding (`nop`, `int3`) or a trap.
+    /// not padding (`nop`, `int3`, x86 zero-byte padding `00 00`) or a trap.
     fn starts_cleanly(&self, arch: &dyn Arch, va: Va) -> bool {
-        self.at(va)
-            .and_then(|b| arch.decode(b, va, Mode::Native).ok())
+        let Some(b) = self.at(va) else {
+            return false;
+        };
+        if arch.insn_alignment() == 1 && b.starts_with(&[0, 0]) {
+            return false;
+        }
+        arch.decode(b, va, Mode::Native)
+            .ok()
             .is_some_and(|i| !i.nop && !matches!(i.flow, Flow::Trap | Flow::Interrupt))
     }
 
@@ -828,11 +892,29 @@ fn build(
                 }
             }
             // In a file loaded at a fixed address, `mov edi, offset main`.
+            // Skip comparisons, flag-only tests (`test eax, 0x400000`) and
+            // masking/subtraction arithmetic so size checks like `cmp rdx, 4 MiB`
+            // are not mistaken for code pointers.
             if image.fixed
                 && let Some(v) = insn.imm.filter(|&v| v >= MIN_ABSOLUTE)
                 && image.at(Va(v)).is_some()
             {
-                f.addr_refs.push((va, Va(v)));
+                let ignore = match arch.effect(&insn) {
+                    Effect::Compare { .. }
+                    | Effect::Binary {
+                        op: fg_ir::BinOp::Sub | fg_ir::BinOp::And | fg_ir::BinOp::Shl,
+                        ..
+                    } => true,
+                    Effect::Other {
+                        writes,
+                        all: false,
+                        flags: true,
+                    } if writes.is_empty() => true,
+                    _ => false,
+                };
+                if !ignore {
+                    f.addr_refs.push((va, Va(v)));
+                }
             }
             let next = Va(va.0.wrapping_add(insn.len()));
             insn_at.insert(va, next);
@@ -1234,6 +1316,30 @@ fn no_return_fact(
     .ok()
 }
 
+/// Sorted `(start, end)` code ranges declared by a Go `.gopclntab` table.
+fn go_pclntab_ranges(store: &FactStore) -> Vec<(Va, Va)> {
+    let go_table = fg_loader::SeedKind::GoPclntab.meaning();
+    let mut ranges: Vec<(Va, Va)> = store
+        .slots()
+        .filter_map(|slot| {
+            let Slot::IsCode { start, end } = *slot else {
+                return None;
+            };
+            let Verdict::Accepted(_) = store.resolve(slot).verdict else {
+                return None;
+            };
+            let is_go = store
+                .facts_in(slot)
+                .filter(|f| f.provenance().pass == crate::seeds::PASS)
+                .flat_map(|f| f.evidence().iter())
+                .any(|e| e.evidence.text == go_table);
+            is_go.then_some((start, end))
+        })
+        .collect();
+    ranges.sort_unstable();
+    ranges
+}
+
 /// New `IsFunction` facts for direct call targets that are not functions yet.
 fn call_target_facts(
     image: &Image<'_>,
@@ -1241,13 +1347,27 @@ fn call_target_facts(
     entries: &BTreeMap<Va, (FactId, u32)>,
     store: &FactStore,
 ) -> Vec<Fact> {
+    let go_ranges = go_pclntab_ranges(store);
+    let inside_go_func = |t: Va| {
+        let i = go_ranges.partition_point(|&(s, _)| s < t);
+        i > 0 && {
+            let (s, e) = go_ranges[i - 1];
+            s < t && t < e
+        }
+    };
     let mut callers: BTreeMap<Va, Vec<(u32, Va, Va)>> = BTreeMap::new();
     for (&fentry, f) in &cfg.functions {
         let d = entries.get(&fentry).map_or(0, |e| e.1);
         for &(site, target) in &f.calls {
             // A call to memory that is not code (a weak undefined function linked
-            // to 0, a corrupt target) does not make a function.
-            if !entries.contains_key(&target) && image.at(target).is_some() {
+            // to 0, a corrupt target) does not make a function. Direct calls into
+            // the interior of a Go `pclntab` function (`runtime.duffzero+k`,
+            // `runtime.duffcopy+k`) are Duff's-device entry offsets, not separate
+            // functions.
+            if !entries.contains_key(&target)
+                && image.at(target).is_some()
+                && !inside_go_func(target)
+            {
                 callers.entry(target).or_default().push((d, site, fentry));
             }
         }
@@ -1748,8 +1868,8 @@ fn reached_blocks(cfg: &Cfg) -> BTreeMap<Va, Va> {
     out
 }
 
-/// Accepted unwind code ranges (`IsCode` facts with ELF `.eh_frame` or PE
-/// `.pdata` evidence from the seed pass):
+/// Accepted unwind/runtime code ranges (`IsCode` facts with ELF `.eh_frame`,
+/// PE `.pdata`, or Go `.gopclntab` evidence from the seed pass):
 /// (start, end, fact, starts mid-frame, signal trampoline, is ELF `.eh_frame`).
 fn unwind_ranges(store: &FactStore) -> Vec<(Va, Va, FactId, bool, bool, bool)> {
     let eh_table = fg_loader::SeedKind::UnwindTable.meaning();
@@ -1757,6 +1877,7 @@ fn unwind_ranges(store: &FactStore) -> Vec<(Va, Va, FactId, bool, bool, bool)> {
     let eh_signal = fg_loader::SeedKind::UnwindSignal.meaning();
     let pe_table = fg_loader::SeedKind::ExceptionTable.meaning();
     let pe_fragment = fg_loader::SeedKind::ExceptionFragment.meaning();
+    let go_table = fg_loader::SeedKind::GoPclntab.meaning();
     store
         .slots()
         .filter_map(|slot| {
@@ -1776,8 +1897,9 @@ fn unwind_ranges(store: &FactStore) -> Vec<(Va, Va, FactId, bool, bool, bool)> {
             let eh = eh_mid || sig || texts.contains(&eh_table);
             let pe_mid = texts.contains(&pe_fragment);
             let pe = pe_mid || texts.contains(&pe_table);
+            let go = texts.contains(&go_table);
             let mid = eh_mid || pe_mid;
-            (eh || pe).then_some((start, end, id, mid, sig, eh))
+            (eh || pe || go).then_some((start, end, id, mid, sig, eh))
         })
         .collect()
 }
@@ -1985,11 +2107,13 @@ fn pointer_facts(
         t.0.is_multiple_of(align)
             && !entries.contains_key(&t)
             && image.at(t).is_some()
+            && !image.non_code.iter().any(|&(s, e)| s <= t.0 && t.0 < e)
             && !inside(t)
-            // Inside a split-off part, or strictly inside any unwind range
-            // (`.eh_frame` FDE or PE `.pdata`): an unwind entry gives a
-            // function's real extent, so an address taken in its middle is a
-            // label (a computed jump or dispatch table), not a function.
+            // Inside a split-off part, or strictly inside any unwind/runtime
+            // code range (`.eh_frame` FDE, PE `.pdata`, or Go `.gopclntab`):
+            // the range gives a function's real extent, so an address taken in
+            // its middle is a label (a computed jump or dispatch table), not a
+            // function.
             && !unwinds
                 .iter()
                 .any(|&(s, e, _, mid, _, _)| (mid && s <= t && t < e) || (s < t && t < e))

@@ -167,6 +167,9 @@ enum TableArg {
     Dynamic,
     /// The full table, removed by `strip`: ELF `.symtab`; PE COFF symbols.
     Static,
+    /// Go runtime function table (`.gopclntab`): survives `strip`.
+    #[value(name = "gopclntab", alias = "go-pclntab")]
+    GoPclntab,
 }
 
 /// JSON shape of `fulg sections --json`.
@@ -531,6 +534,7 @@ impl SymbolFilter {
                     | SymbolTable::Exports
             ),
             Some(TableArg::Static) => matches!(s.table, SymbolTable::Static | SymbolTable::Coff),
+            Some(TableArg::GoPclntab) => s.table == SymbolTable::GoPclntab,
             None => true,
         };
         table_ok && (!self.imports || s.is_import()) && (!self.exports || s.is_export())

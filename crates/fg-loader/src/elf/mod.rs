@@ -342,6 +342,19 @@ pub fn load(bytes: &[u8], options: &LoadOptions) -> Result<LoadedBinary, LoadErr
     if !matches!(kind, BinaryKind::Relocatable | BinaryKind::Core) {
         let eh = ehframe::read(&view, &info, bitness.word_size(), &segments, &mut anomalies);
         seeds.extend(eh.seeds);
+        let go = crate::gopclntab::read(
+            &view,
+            bitness,
+            entry.as_ref().map(|e| e.value),
+            &segments,
+            &sections_neutral,
+            &symbols,
+            &relocations,
+            &limits,
+            &mut anomalies,
+        );
+        seeds.extend(go.seeds);
+        symbols.extend(go.symbols);
     }
     let libraries = info.strings.needed.clone();
     let build_id = info
