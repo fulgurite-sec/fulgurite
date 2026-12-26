@@ -527,9 +527,23 @@ pub fn load(bytes: &[u8], options: &LoadOptions) -> Result<LoadedBinary, LoadErr
     let entry = entry_point(&info);
     check_entry(&info, entry.as_ref(), &mut anomalies);
     let segments = neutral_segments(&info);
-    let symbols = neutral_symbols(&info);
+    let sections_neutral = neutral_sections(&info);
+    let mut symbols = neutral_symbols(&info);
     let relocations = neutral_relocations(&info, &symbols, &base_relocs);
-    let seeds = neutral_seeds(&info, entry.as_ref());
+    let mut seeds = neutral_seeds(&info, entry.as_ref());
+    let go = crate::gopclntab::read(
+        &view,
+        bitness,
+        entry.as_ref().map(|e| e.value),
+        &segments,
+        &sections_neutral,
+        &symbols,
+        &relocations,
+        &limits,
+        &mut anomalies,
+    );
+    seeds.extend(go.seeds);
+    symbols.extend(go.symbols);
     let libraries = info.imports.iter().map(|d| d.name.clone()).collect();
     let build_id = info.debug.iter().find_map(|d| match &d.content {
         DebugContent::CodeView {
@@ -554,7 +568,7 @@ pub fn load(bytes: &[u8], options: &LoadOptions) -> Result<LoadedBinary, LoadErr
         entry,
         file_size: view.len(),
         segments,
-        sections: neutral_sections(&info),
+        sections: sections_neutral,
         symbols,
         relocations,
         libraries,

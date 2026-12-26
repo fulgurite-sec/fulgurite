@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Go pclntab function and symbol recovery (2026-12-26)
+
+- `fg-loader`: parses Go 1.2–1.27+ runtime PC/line tables (`pclntab`, magics
+  `0xfffffffb`, `0xfffffffa`, `0xfffffff0`, `0xfffffff1`) for both ELF and PE binaries
+  (via `.gopclntab` / `.data.rel.ro.gopclntab`, `runtime.pclntab`, or aligned magic
+  scan on stripped PE and sectionless ELF images), resolving `runtime.text` through
+  `runtime.moduledata` (required for Go 1.26+ where `pcHeader.textStart` is zero) as
+  well as `pcHeader.textStart` and `.text`. Emits `SeedKind::GoPclntab` and
+  `SymbolTable::GoPclntab` (keeping `LoadedBinary::is_stripped()` true when `.symtab`
+  or COFF symbols are absent) with five tested `go.pclntab.*` anomaly codes.
+- `fg-analysis`: seeds Go `pclntab` functions and ranges as `Status::Declared` (`0.98`),
+  includes `SeedKind::GoPclntab` in `unwind_ranges()` so interior jump-table and data
+  words are not promoted as functions, skips direct `cfg.calls` targets strictly inside
+  a Go `pclntab` function (Duff's-device offsets in `runtime.duffzero` / `duffcopy`),
+  excludes mapped ELF file/program/section headers and metadata segments from
+  `cfg.pointers`, filters fixed-address comparison/flag/masking immediates, and rejects
+  x86 zero-byte padding (`00 00`) in `DataWords` scanning.
+- `fg-cli`: adds `--table gopclntab` to `fulg symbols`, renders `pclntab` in symbol
+  listings, and shows Go `pclntab` symbol counts in `fulg info`.
+
 ### PE unwind ranges, dispatch tables and 32-bit switch tracking (2026-12-26)
 
 - `fg-analysis::cfg`: `unwind_ranges` now includes PE `.pdata` (`ExceptionTable` and

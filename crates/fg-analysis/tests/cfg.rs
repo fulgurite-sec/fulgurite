@@ -44,8 +44,24 @@ fn score(bytes: &[u8]) -> Score {
     let truth: BTreeSet<u64> = bin
         .symbols
         .iter()
-        .filter(|s| s.defined && s.kind == SymbolKind::Function && exec(&bin, s.va.0))
-        .filter(|s| !s.name.contains(".cold"))
+        .filter(|s| {
+            s.defined
+                && s.kind == SymbolKind::Function
+                && s.table != SymbolTable::GoPclntab
+                && exec(&bin, s.va.0)
+        })
+        .filter(|s| {
+            !s.name.contains(".cold")
+                && !matches!(
+                    s.name.as_str(),
+                    "runtime.text"
+                        | "runtime.etext"
+                        | "go:buildid"
+                        | "go.buildid"
+                        | "_go:buildid"
+                        | "_go.buildid"
+                )
+        })
         .map(|s| s.va.0)
         .collect();
     let names: std::collections::BTreeMap<u64, String> = bin
@@ -626,6 +642,115 @@ fn computed_goto_dispatch_and_mingw_pe() {
         assert!(
             inside_run_vm.is_empty(),
             "{tag}: dispatch labels inside run_vm ({run_vm:#x}..{next_fn:#x}) promoted as functions: {inside_run_vm:x?}"
+        );
+    }
+}
+
+const GO_CFG_FIXTURE: &str = r#"package main
+
+import (
+	"fmt"
+	"os"
+)
+
+type Eval interface {
+	Run(int) int
+	Extra() string
+}
+
+type OpA struct{ K int }
+
+func (a *OpA) Run(x int) int {
+	switch x & 7 {
+	case 0:
+		return x + a.K
+	case 1:
+		return x*5 + 3
+	case 2:
+		return x ^ 0x3c
+	case 3:
+		return x - a.K
+	case 4:
+		return x * x
+	case 5:
+		return (x << 1) + 9
+	case 6:
+		return x/2 + 1
+	default:
+		return x + 17
+	}
+}
+
+func (a *OpA) Extra() string { return "op-a" }
+
+type OpB struct{ M int }
+
+func (b *OpB) Run(x int) int { return x + b.M }
+func (b *OpB) Extra() string { return "op-b" }
+
+func main() {
+	var e Eval
+	if len(os.Args) > 1 {
+		e = &OpA{K: len(os.Args)}
+	} else {
+		e = &OpB{M: 11}
+	}
+	fmt.Println(e.Run(len(os.Args)))
+}
+"#;
+
+#[test]
+fn go_stripped_binaries_across_architectures() {
+    if !matches!(Command::new("go").arg("version").status(), Ok(s) if s.success()) {
+        eprintln!("note: go toolchain not available; skipped");
+        return;
+    }
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("go_cfg_recovery");
+    let gocache = dir.join("gocache");
+    let _ = std::fs::create_dir_all(&gocache);
+    let src = dir.join("main.go");
+    std::fs::write(&src, GO_CFG_FIXTURE).unwrap();
+
+    for (goos, goarch) in [
+        ("linux", "amd64"),
+        ("linux", "386"),
+        ("linux", "arm64"),
+        ("windows", "amd64"),
+    ] {
+        let ext = if goos == "windows" { ".exe" } else { "" };
+        let out = dir.join(format!("go-{goos}-{goarch}{ext}"));
+        let st = Command::new("go")
+            .env("CGO_ENABLED", "0")
+            .env("GOOS", goos)
+            .env("GOARCH", goarch)
+            .env("GOCACHE", &gocache)
+            .args(["build", "-trimpath", "-o"])
+            .arg(&out)
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(st.success(), "go build failed for {goos}/{goarch}");
+
+        let bytes = std::fs::read(&out).unwrap();
+        let s = score(&bytes);
+        let recall = 100.0 * s.hit as f64 / s.truth.max(1) as f64;
+        let precision = 100.0 * s.hit as f64 / (s.hit + s.extra.len()).max(1) as f64;
+        eprintln!(
+            "go {goos}/{goarch}: truth {} hit {} missed {} extra {} (recall {recall:.2}%, precision {precision:.2}%)",
+            s.truth,
+            s.hit,
+            s.missed.len(),
+            s.extra.len()
+        );
+        assert!(
+            recall >= 99.9,
+            "go {goos}/{goarch}: recall {recall:.2}% < 99.9% (missed: {:?})",
+            &s.missed_names[..s.missed_names.len().min(10)]
+        );
+        assert!(
+            precision >= 99.9,
+            "go {goos}/{goarch}: precision {precision:.2}% < 99.9% (extra: {:x?})",
+            &s.extra[..s.extra.len().min(10)]
         );
     }
 }

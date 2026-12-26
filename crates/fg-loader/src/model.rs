@@ -400,6 +400,8 @@ pub enum SymbolTable {
     Exports,
     /// PE COFF symbol table (kept by MinGW-style toolchains, removed by `strip`).
     Coff,
+    /// Go runtime PC/line function table (`.gopclntab`): survives `strip`.
+    GoPclntab,
 }
 
 /// A symbol version, e.g. `GLIBC_2.2.5`.
@@ -716,6 +718,8 @@ pub enum SeedKind {
     /// before the code, so that unwinders looking up `return address - 1`
     /// find it (glibc: `pc_begin = __restore_rt - 1`).
     UnwindSignal,
+    /// Start of a function described by the Go runtime PC/line table (`.gopclntab`).
+    GoPclntab,
 }
 
 impl SeedKind {
@@ -740,6 +744,7 @@ impl SeedKind {
             SeedKind::UnwindFragment => {
                 "part of a function, unwind information starting mid-frame (.eh_frame)"
             }
+            SeedKind::GoPclntab => "function in the Go runtime table (.gopclntab)",
         }
     }
 }

@@ -289,9 +289,15 @@ fn sections_summary(o: &mut String, b: &LoadedBinary) {
         Some(_) => " (via section headers)",
         None => "",
     };
+    let gopclntab = count(SymbolTable::GoPclntab);
+    let go_note = if gopclntab > 0 {
+        format!(", Go pclntab {gopclntab}")
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         o,
-        "Symbols          dynamic {}{source}, static {}{}; {} imports, {} exports",
+        "Symbols          dynamic {}{source}, static {}{}{go_note}; {} imports, {} exports",
         count(SymbolTable::Dynamic),
         count(SymbolTable::Static),
         if b.is_stripped() { " (stripped)" } else { "" },
@@ -515,6 +521,7 @@ fn table_name(t: SymbolTable) -> &'static str {
         SymbolTable::DelayImports => "delay",
         SymbolTable::Exports => "export",
         SymbolTable::Coff => "coff",
+        SymbolTable::GoPclntab => "pclntab",
         _ => "?",
     }
 }

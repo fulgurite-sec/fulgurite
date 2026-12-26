@@ -7,7 +7,7 @@
 //! | Source | Facts | Weight |
 //! |---|---|---|
 //! | Entry point | `IsFunction` | 1.0 |
-//! | Defined function symbols, function-like PE exports | `IsFunction`, `IsCode` (with a size), `Name` | 0.98 |
+//! | Defined function symbols, function-like PE exports, Go `.gopclntab` | `IsFunction`, `IsCode` (with a size), `Name` | 0.98 |
 //! | PE exception table (`.pdata`) | `IsFunction`, `IsCode` | 0.97 |
 //! | `.eh_frame` FDEs, PE exception-table fragments | `IsCode` only | 0.97 |
 //! | `DT_INIT`/`DT_FINI`, `.init`/`.fini` sections, init/fini arrays, TLS callbacks, CFG targets, SafeSEH handlers | `IsFunction` | 0.95 |
@@ -170,6 +170,7 @@ impl std::error::Error for SeedError {}
 fn seed_support(seed: &Seed) -> Support {
     let (kind, weight) = match seed.kind {
         SeedKind::Entry => (EvidenceKind::Format, 1.0),
+        SeedKind::GoPclntab => (EvidenceKind::Format, 0.98),
         SeedKind::ExceptionTable
         | SeedKind::ExceptionFragment
         | SeedKind::UnwindTable
@@ -191,6 +192,7 @@ fn symbol_support(sym: &Symbol) -> Support {
         SymbolTable::Static => "symbol",
         SymbolTable::Exports => "export",
         SymbolTable::Coff => "COFF symbol",
+        SymbolTable::GoPclntab => "Go symbol",
         _ => "symbol",
     };
     Support::new(

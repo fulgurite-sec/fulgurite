@@ -31,9 +31,15 @@ fn main() {
         let truth: BTreeSet<u64> = bin
             .symbols
             .iter()
-            .filter(|s| s.defined && s.kind == SymbolKind::Function && exec(s.va.0))
-            // Compiler-split parts are function chunks, not functions.
-            .filter(|s| !s.name.contains(".cold"))
+            .filter(|s| {
+                s.defined
+                    && s.kind == SymbolKind::Function
+                    && s.table != fg_loader::SymbolTable::GoPclntab
+                    && exec(s.va.0)
+            })
+            // Compiler-split parts are function chunks, not functions; Go's
+            // `runtime.etext` marks the end of `.text`.
+            .filter(|s| !s.name.contains(".cold") && s.name != "runtime.etext")
             .map(|s| s.va.0)
             .collect();
         let names: std::collections::BTreeMap<u64, String> = bin
