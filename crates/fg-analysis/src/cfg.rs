@@ -1154,12 +1154,11 @@ fn build(
                                 b.unresolved = false;
                             }
                         }
-                        Flow::IndirectCall
-                            if !f.through_slots.contains_key(&va)
-                                && let Some(&target) = image.local_slots.get(&slot) =>
-                        {
-                            f.calls.push((va, target));
-                            f.through_slots.insert(va, (slot, false));
+                        Flow::IndirectCall if !f.through_slots.contains_key(&va) => {
+                            if let Some(&target) = image.local_slots.get(&slot) {
+                                f.calls.push((va, target));
+                                f.through_slots.insert(va, (slot, false));
+                            }
                         }
                         _ => {}
                     }
