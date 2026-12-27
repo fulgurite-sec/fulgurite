@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.2.0 (2026-12-28)
+
+Function-recovery accuracy release: adds Go `pclntab` parsing (ELF and PE, Go 1.2–1.27+),
+PE `.pdata` unwind ranges and intra-function dispatch-table handling, AArch64 relaxed-FDE,
+PLT-stub and cross-block `adrp` fixes, epilogue-verified tail calls, and a calibrated
+post-CFG gap sweep for binaries without unwind tables. Across all 4,154 stripped binaries
+(1,219,006 true functions), Fulgurite reaches **99.46% recall** (+1.29 pp over v0.1.0)
+and **99.79% precision** (+0.70 pp) with 0 errors and zero regressions across all 36
+configurations, while holding the M1 gate (`gcc-O2`, `clang-O2`) at **99.96% recall /
+99.99% precision**; every result is in
+[`docs/benchmark/v0.2.0`](https://github.com/fulgurite-sec/fulgurite/blob/v0.2.0/docs/benchmark/v0.2.0/README.md).
+
+### Benchmark v0.2.0 (2026-12-27)
+
+- `docs/benchmark/v0.2.0/` records the full 5-tool run on 4,154 stripped binaries (36
+  configurations, 1,219,006 true functions, 1800 s per-binary budget) against Binary
+  Ninja Free 6.0.10905-Stable, Ghidra 12.2, angr 10.0.8, and rizin 0.9.1.
+- Key Fulgurite gains over v0.1.0: `go-arm64` 90.91% → 100.00% recall / 80.98% → 100.00%
+  precision; `go-amd64` 89.40% → 100.00% / 82.94% → 99.99%; `go-386` 91.29% → 100.00% /
+  85.87% → 99.99%; `aarch64-clang-O2` 97.06% → 100.00% / 95.80% → 100.00%;
+  `gcc-O2-nounwind` 72.14% → 98.60% / 99.05% → 99.88%; `clang-O2-nounwind` 65.96% →
+  79.89% / 98.47% → 99.49%; `mingw64-O2` 99.70% → 99.91% / 94.19% → 98.98%; `mingw32-O2`
+  90.85% → 97.07% / 76.47% → 81.75%.
+
 ### Epilogue-verified tail calls and non-unwind gap sweep (2026-12-26)
 
 - `fg-analysis::cfg`: promotes unconditional `jmp`/`b` tail calls in callers without
