@@ -1,0 +1,5 @@
+setup 86 s (exit 0)
+corpus verified: 8309 files, 4154 binaries
+ghidra 11312 s (exit 0)
+ghidra-retry 8 s (exit 0)
+ghidra: 4154 lists, 0 tool failures
