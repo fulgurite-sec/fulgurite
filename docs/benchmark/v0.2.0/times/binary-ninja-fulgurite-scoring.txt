@@ -1,0 +1,8 @@
+setup 84 s (exit 0)
+corpus 880 s (exit 0)
+corpus built: 8309 files, 4154 binaries
+bn 18324 s (exit 0)
+bn-retry 295 s (exit 0)
+bn: 4154 lists, 0 tool failures
+build 8 s (exit 0)
+measure 120 s (exit 0)
