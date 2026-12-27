@@ -174,7 +174,8 @@ If you use or refer to Fulgurite, please cite it as described in
 [`CITATION.cff`](CITATION.cff) (GitHub's "Cite this repository" button reads it).
 Every release is archived on Zenodo: [10.5281/zenodo.25066194](https://doi.org/10.5281/zenodo.25066194)
 names all versions and always resolves to the latest;
-[10.5281/zenodo.25066195](https://doi.org/10.5281/zenodo.25066195) is 0.1.0 exactly.
+[10.5281/zenodo.25697991](https://doi.org/10.5281/zenodo.25697991) is 0.2.0 and
+[10.5281/zenodo.25066195](https://doi.org/10.5281/zenodo.25066195) is 0.1.0.
 
 ### Paper
 
