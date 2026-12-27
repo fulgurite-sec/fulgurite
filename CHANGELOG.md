@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### DOI (2026-12-28)
+
+- 0.2.0 is archived on Zenodo. `CITATION.cff` and the README record the 0.2.0 DOI
+  (10.5281/zenodo.25697991) alongside the concept DOI (10.5281/zenodo.25066194) and the
+  0.1.0 DOI (10.5281/zenodo.25066195).
+
 ## 0.2.0 (2026-12-28)
 
 Function-recovery accuracy release: adds Go `pclntab` parsing (ELF and PE, Go 1.2–1.27+),

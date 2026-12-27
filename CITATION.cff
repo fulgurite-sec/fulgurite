@@ -10,6 +10,9 @@ identifiers:
     value: "10.5281/zenodo.25066194"
     description: "All versions of Fulgurite (concept DOI)"
   - type: doi
+    value: "10.5281/zenodo.25697991"
+    description: "Fulgurite 0.2.0"
+  - type: doi
     value: "10.5281/zenodo.25066195"
     description: "Fulgurite 0.1.0"
 authors:
