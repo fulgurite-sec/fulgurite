@@ -22,13 +22,14 @@ stays rejected. A **Question Mode** helps beginners know where to look.
 
 ## Status
 
-**v0.1.0** (10 December 2026): milestones M0 ("Inspect") and M1 ("Functions") are done.
+**v0.2.0** (28 December 2026): milestones M0 ("Inspect") and M1 ("Functions") are done.
 `fulg` loads ELF and PE files, disassembles x86, x86-64 and AArch64 code, and recovers
-functions and cross-references with a confidence and evidence for each. On gcc and
-clang `-O2` it finds 99.96% of functions at 99.99% precision; where it is behind other
-tools (binaries without unwind tables, Go, 32-bit Windows) is listed in the
-[benchmark](docs/benchmark/v0.1.0/README.md). Decompilation, types, the Python API and
-the GUI come in later milestones.
+functions and cross-references with a confidence and evidence for each. Across all 4,154
+stripped binaries in the 36-configuration corpus, it finds 99.46% of functions at 99.79%
+precision (99.96% recall and 99.99% precision on the gcc and clang `-O2` M1 gate); every
+result, including where it is still behind other tools (`clang-O2-nounwind`,
+`mingw32-O2`), is in the [benchmark](docs/benchmark/v0.2.0/README.md). Decompilation,
+types, the Python API and the GUI come in later milestones.
 
 - M0: [step 1](docs/progress/m0-step1.md) ELF headers, [2](docs/progress/m0-step2.md)
   sections and symbols, [3](docs/progress/m0-step3.md) relocations and checks,
@@ -54,11 +55,11 @@ Download the archive for your system from the
 
 | System | Archive |
 |---|---|
-| Linux x86-64 (static) | `fulgurite-0.1.0-x86_64-unknown-linux-musl.tar.gz` |
-| Linux AArch64 (static) | `fulgurite-0.1.0-aarch64-unknown-linux-musl.tar.gz` |
-| macOS, Apple silicon | `fulgurite-0.1.0-aarch64-apple-darwin.tar.gz` |
-| macOS, Intel | `fulgurite-0.1.0-x86_64-apple-darwin.tar.gz` |
-| Windows x86-64 | `fulgurite-0.1.0-x86_64-pc-windows-msvc.zip` |
+| Linux x86-64 (static) | `fulgurite-0.2.0-x86_64-unknown-linux-musl.tar.gz` |
+| Linux AArch64 (static) | `fulgurite-0.2.0-aarch64-unknown-linux-musl.tar.gz` |
+| macOS, Apple silicon | `fulgurite-0.2.0-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `fulgurite-0.2.0-x86_64-apple-darwin.tar.gz` |
+| Windows x86-64 | `fulgurite-0.2.0-x86_64-pc-windows-msvc.zip` |
 
 Each holds `fulg` (`fulg.exe` on Windows), LICENSE, NOTICE and this README.
 
@@ -69,7 +70,7 @@ attestation:
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
 cosign verify-blob --bundle FILE.sigstore.json \
-  --certificate-identity "https://github.com/fulgurite-sec/fulgurite/.github/workflows/release.yml@refs/tags/v0.1.0" \
+  --certificate-identity "https://github.com/fulgurite-sec/fulgurite/.github/workflows/release.yml@refs/tags/v0.2.0" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com FILE
 gh attestation verify FILE --repo fulgurite-sec/fulgurite
 ```
