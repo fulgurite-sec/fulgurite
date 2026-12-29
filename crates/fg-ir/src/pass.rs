@@ -40,6 +40,14 @@ impl PassId {
     pub const STACK_TRACK: PassId = PassId("ir.stack");
     /// Call-site ABI lowering pass.
     pub const ABI_LOWER: PassId = PassId("ir.abi");
+    /// MIR stack-slot promotion pass.
+    pub const MIR_STACK_PROMOTE: PassId = PassId("mir.stack_promote");
+    /// MIR flag predicate and bit-slice folding pass.
+    pub const MIR_FLAG_FOLD: PassId = PassId("mir.flag_fold");
+    /// MIR sparse conditional constant propagation pass.
+    pub const MIR_SCCP: PassId = PassId("mir.sccp");
+    /// MIR dead-code elimination pass.
+    pub const MIR_DCE: PassId = PassId("mir.dce");
 }
 
 impl fmt::Display for PassId {

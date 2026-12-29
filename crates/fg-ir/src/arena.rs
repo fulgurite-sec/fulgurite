@@ -133,7 +133,8 @@ impl IrArena {
         self.va_slice(&span).to_vec()
     }
 
-    fn va_slice<'a>(&'a self, span: &'a VaSpan) -> &'a [Va] {
+    /// Borrows the slice of source instruction addresses for `span`.
+    pub fn va_slice<'a>(&'a self, span: &'a VaSpan) -> &'a [Va] {
         match span {
             VaSpan::None => &[],
             VaSpan::One(va) => std::slice::from_ref(va),

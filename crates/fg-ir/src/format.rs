@@ -68,6 +68,29 @@ pub fn format_lifted_insn(
     out
 }
 
+/// Formats a single instruction `vid` from `arena` deterministically without
+/// folding its operands.
+pub fn format_inst(
+    vid: ValId,
+    arena: &IrArena,
+    regs: &RegisterFile,
+    opts: &FormatOptions,
+) -> String {
+    let Some(inst) = arena.inst(vid) else {
+        return format!("<invalid v{}>", vid.0);
+    };
+    let flat_opts = FormatOptions {
+        fold_single_use_temps: false,
+        ..*opts
+    };
+    let expr = format_op(inst.op, inst.width, arena, regs, &flat_opts, &[]);
+    if inst.width.is_void() {
+        expr
+    } else {
+        format!("v{} = {expr}", vid.0)
+    }
+}
+
 /// Formats an [`IrFunction`] deterministically.
 pub fn format_function(ir: &IrFunction, regs: &RegisterFile, opts: &FormatOptions) -> String {
     let mut out = String::new();
