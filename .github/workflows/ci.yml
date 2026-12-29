@@ -70,11 +70,13 @@ jobs:
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
           echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-$LLVM_VERSION main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mingw-w64 clang-$LLVM_VERSION llvm-$LLVM_VERSION lld-$LLVM_VERSION
+          sudo apt-get install -y --no-install-recommends gcc-multilib mingw-w64 clang-$LLVM_VERSION llvm-$LLVM_VERSION lld-$LLVM_VERSION
           echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
       - name: Tool versions
         run: clang --version && llvm-mc --version && gcc --version
       - name: Test (includes readelf and llvm-readobj oracles)
+        env:
+          FG_REQUIRE_M32_ORACLE: "1"
         run: cargo test --workspace --locked
       - name: Layering
         run: cargo xtask layers
@@ -96,3 +98,24 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check
         run: cargo check --workspace --all-targets --locked
+
+  arm64-lifter:
+    name: arm64 real-CPU lifter oracle
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run native ARM64 ptrace differential oracle
+        env:
+          FG_ARM64_REQUIRE_PTRACE: "1"
+          FG_REQUIRE_ARM64_ORACLE: "1"
+        run: cargo test -p fg-arch-arm64 --test lift_cpu_oracle --locked -- --nocapture

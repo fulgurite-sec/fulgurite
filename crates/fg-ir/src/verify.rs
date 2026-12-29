@@ -589,7 +589,7 @@ fn verify_inst(ctx: &VerifyCtx<'_>, vid: ValId, is_last: bool, errs: &mut Vec<Ve
             }
             check_bin_same(a, b, None, errs);
         }
-        Op::FSqrt(a, _) | Op::FNeg(a) | Op::FAbs(a) => {
+        Op::FSqrt(a, _) | Op::FRound(a, _, _) | Op::FNeg(a) | Op::FAbs(a) => {
             if !is_fp_width(out) {
                 errs.push(err(
                     block,

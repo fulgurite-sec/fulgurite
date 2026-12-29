@@ -21,6 +21,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+fg-arch-arm64 = { path = "../crates/fg-arch-arm64" }
 fg-arch-x86 = { path = "../crates/fg-arch-x86" }
 fg-core = { path = "../crates/fg-core" }
 fg-ir = { path = "../crates/fg-ir" }

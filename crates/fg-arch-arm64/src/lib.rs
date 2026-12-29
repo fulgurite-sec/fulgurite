@@ -20,15 +20,18 @@
 
 mod effect;
 mod helpers;
+mod lift;
 mod model;
 mod render;
 #[rustfmt::skip]
 mod tables;
 
+pub use lift::{ARM64_CONVS, ARM64_REG_FILE, FLAG_C, FLAG_N, FLAG_V, FLAG_Z};
+
 use fg_core::{ArchId, Va};
 use fg_ir::{
-    Access, Arch, DecodeError, Effect, Flow, Insn, MemRef, Mode, Reg, RegPart, Syntax, Token,
-    TokenKind,
+    Access, Arch, CallingConvention, DecodeError, Effect, Flow, Insn, LirBuilder, MemRef, Mode,
+    Reg, RegPart, RegisterFile, Syntax, Token, TokenKind,
 };
 use model::Node;
 use render::{Fail, render};
@@ -255,6 +258,17 @@ impl Arm64 {
             .map_err(|_| DecodeError::Truncated)?;
         Ok(u32::from_le_bytes(b))
     }
+
+    /// Lifts a contiguous block of AArch64 instructions directly from `bytes`
+    /// into `b`, skipping token formatting on the fast path.
+    pub fn lift_bytes_into(
+        &self,
+        bytes: &[u8],
+        start_va: Va,
+        b: &mut LirBuilder,
+    ) -> Result<usize, DecodeError> {
+        lift::lift_bytes_into(bytes, start_va, b)
+    }
 }
 
 impl Arch for Arm64 {
@@ -349,5 +363,20 @@ impl Arch for Arm64 {
             Some(d) => d.tokens,
             None => vec![Token::new(TokenKind::Mnemonic, "(bad)")],
         }
+    }
+
+    fn registers(&self) -> &'static RegisterFile {
+        &ARM64_REG_FILE
+    }
+
+    fn calling_conventions(&self) -> &'static [CallingConvention] {
+        ARM64_CONVS
+    }
+
+    fn lift(&self, insn: &Insn, b: &mut LirBuilder) -> bool {
+        if insn.mode != Mode::Native {
+            return false;
+        }
+        lift::lift_insn(insn, b)
     }
 }

@@ -1203,3 +1203,111 @@ fn slot_table_o1_lookup_and_verifier_flag_pass_entry_phi() {
             .any(|e| e.message.contains("flag write value must have width i1"))
     );
 }
+
+#[test]
+fn fround_all_modes_edges_verifier_and_format() {
+    let mut b = LirBuilder::new(Va(0xD000), Width::W64, Endian::Little);
+    let modes = [
+        (FpRound::NearestEven, "rne"),
+        (FpRound::TowardZero, "rtz"),
+        (FpRound::Floor, "rtn"),
+        (FpRound::Ceil, "rtp"),
+        (FpRound::NearestAway, "rna"),
+    ];
+    let inputs_f32: [u32; 14] = [
+        0.0_f32.to_bits(),
+        (-0.0_f32).to_bits(),
+        0.2_f32.to_bits(),
+        (-0.2_f32).to_bits(),
+        0.5_f32.to_bits(),
+        (-0.5_f32).to_bits(),
+        1.5_f32.to_bits(),
+        (-1.5_f32).to_bits(),
+        2.5_f32.to_bits(),
+        (-2.5_f32).to_bits(),
+        f32::INFINITY.to_bits(),
+        f32::NEG_INFINITY.to_bits(),
+        0x7FC0_0042, // qNaN with payload
+        0x7F80_0001, // sNaN with payload
+    ];
+    let inputs_f64: [u64; 14] = [
+        0.0_f64.to_bits(),
+        (-0.0_f64).to_bits(),
+        0.2_f64.to_bits(),
+        (-0.2_f64).to_bits(),
+        0.5_f64.to_bits(),
+        (-0.5_f64).to_bits(),
+        1.5_f64.to_bits(),
+        (-1.5_f64).to_bits(),
+        2.5_f64.to_bits(),
+        (-2.5_f64).to_bits(),
+        f64::INFINITY.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        0x7FF8_0000_0000_0042, // qNaN
+        0x7FF0_0000_0000_0001, // sNaN
+    ];
+
+    let mut out_f32 = Vec::new();
+    let mut out_f64 = Vec::new();
+    for (mode, _) in modes {
+        for &bits in &inputs_f32 {
+            let v = b.const_u64(Width::W32, u64::from(bits));
+            out_f32.push((mode, bits, b.fround(v, mode, FpNaNPolicy::Arm64)));
+        }
+        for &bits in &inputs_f64 {
+            let v = b.const_u64(Width::W64, bits);
+            out_f64.push((mode, bits, b.fround(v, mode, FpNaNPolicy::Arm64)));
+        }
+    }
+    let lifted = b.finish();
+    lifted.verify().expect("fround IR verifies");
+    let text = format_lifted_insn(&lifted, &TEST_RF, &FormatOptions::default());
+    for (_, name) in modes {
+        assert!(text.contains(&format!("fround.{name}.arm64.i32")));
+        assert!(text.contains(&format!("fround.{name}.arm64.i64")));
+    }
+
+    let mut state = EvalState::new(&TEST_RF);
+    eval_lifted_insn(&lifted, &TEST_RF, &mut state).expect("fround eval succeeds");
+
+    for (mode, bits, id) in out_f32 {
+        let f = f32::from_bits(bits);
+        let expected = if bits == 0x7FC0_0042 || bits == 0x7F80_0001 {
+            bits | 0x0040_0000
+        } else {
+            match mode {
+                FpRound::NearestEven => f.round_ties_even(),
+                FpRound::TowardZero => f.trunc(),
+                FpRound::Floor => f.floor(),
+                FpRound::Ceil => f.ceil(),
+                FpRound::NearestAway => f.round(),
+            }
+            .to_bits()
+        };
+        assert_eq!(
+            state.vals[id.0 as usize].as_u64(),
+            Some(u64::from(expected)),
+            "f32 {mode:?} input 0x{bits:08x}"
+        );
+    }
+    for (mode, bits, id) in out_f64 {
+        let f = f64::from_bits(bits);
+        let expected = if bits == 0x7FF8_0000_0000_0042 || bits == 0x7FF0_0000_0000_0001 {
+            bits | 0x0008_0000_0000_0000
+        } else {
+            match mode {
+                FpRound::NearestEven => f.round_ties_even(),
+                FpRound::TowardZero => f.trunc(),
+                FpRound::Floor => f.floor(),
+                FpRound::Ceil => f.ceil(),
+                FpRound::NearestAway => f.round(),
+            }
+            .to_bits()
+        };
+        assert_eq!(
+            state.vals[id.0 as usize].as_u64(),
+            Some(expected),
+            "f64 {mode:?} input 0x{bits:016x}"
+        );
+    }
+}
