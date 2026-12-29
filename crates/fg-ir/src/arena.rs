@@ -504,6 +504,12 @@ impl IrFunction {
     /// densely `0..M` and dropping dead side-table entries. Returns the number
     /// of removed arena instructions.
     pub fn compact(&mut self) -> usize {
+        self.compact_with_map().0
+    }
+
+    /// Same as [`IrFunction::compact`], also returning the `old_id -> new_id`
+    /// mapping (`ValId(u32::MAX)` for dropped instructions).
+    pub fn compact_with_map(&mut self) -> (usize, Vec<ValId>) {
         let old_len = self.arena.len();
         let mut map = vec![ValId(u32::MAX); old_len];
         let mut live_order = Vec::with_capacity(old_len);
@@ -525,10 +531,12 @@ impl IrFunction {
         };
         let mut new_arena = IrArena::with_capacity(live_order.len());
         let mut tmp_vals: Vec<ValId> = Vec::new();
+        let mut tmp_storages: Vec<Storage> = Vec::new();
         for &old_id in &live_order {
-            let Some(&inst) = self.arena.inst(old_id) else {
-                continue;
-            };
+            let inst = self.arena.inst(old_id).copied().unwrap_or(Inst {
+                op: Op::Undef,
+                width: Width::W64,
+            });
             let old_orig = self.arena.origin(old_id).unwrap_or(Origin {
                 insns: VaSpan::None,
                 pass: PassIdx(0),
@@ -693,76 +701,99 @@ impl IrFunction {
                         tmp_vals.clear();
                         tmp_vals.extend(self.arena.args(call.args).iter().copied().map(map_val));
                         let args = new_arena.push_args(&tmp_vals);
+                        let arg_storages =
+                            new_arena.push_storages(self.arena.storages(call.arg_storages));
+                        let old_rets = self.arena.args(call.rets);
+                        let old_ret_storages = self.arena.storages(call.ret_storages);
+                        let keep_paired = old_ret_storages.len() == old_rets.len();
                         tmp_vals.clear();
-                        tmp_vals.extend(self.arena.args(call.rets).iter().copied().filter_map(
-                            |v| map.get(v.0 as usize).copied().filter(|m| m.0 != u32::MAX),
-                        ));
+                        tmp_storages.clear();
+                        for (i, &v) in old_rets.iter().enumerate() {
+                            if let Some(&m) = map.get(v.0 as usize)
+                                && m.0 != u32::MAX
+                            {
+                                tmp_vals.push(m);
+                                if keep_paired {
+                                    tmp_storages.push(old_ret_storages[i]);
+                                }
+                            }
+                        }
                         let rets = new_arena.push_args(&tmp_vals);
+                        let ret_storages = if keep_paired {
+                            new_arena.push_storages(&tmp_storages)
+                        } else {
+                            new_arena.push_storages(old_ret_storages)
+                        };
                         CallData {
                             target,
                             args,
+                            arg_storages,
                             rets,
+                            ret_storages,
+                            sp_val: call.sp_val.map(map_val),
                             conv: call.conv,
                         }
                     });
-                    let Some(data) = data else {
-                        continue;
-                    };
-                    Op::Call(new_arena.push_call(data))
+                    match data {
+                        Some(data) => Op::Call(new_arena.push_call(data)),
+                        None if inst.width.is_void() => Op::Trap(crate::op::TrapKind::Illegal),
+                        None => Op::Undef,
+                    }
                 }
-                Op::Intrinsic(id) => {
-                    let Some(intr) = self.arena.intrinsic(id) else {
-                        continue;
-                    };
-                    tmp_vals.clear();
-                    tmp_vals.extend(self.arena.args(intr.args).iter().copied().map(map_val));
-                    let args = new_arena.push_args(&tmp_vals);
-                    let defs = new_arena.push_storages(self.arena.storages(intr.defs));
-                    let uses = new_arena.push_storages(self.arena.storages(intr.uses));
-                    let data = IntrinsicData {
-                        name: intr.name.clone(),
-                        args,
-                        defs,
-                        uses,
-                        reads_mem: intr.reads_mem,
-                        writes_mem: intr.writes_mem,
-                        may_trap: intr.may_trap,
-                    };
-                    Op::Intrinsic(new_arena.push_intrinsic(data))
-                }
+                Op::Intrinsic(id) => match self.arena.intrinsic(id) {
+                    Some(intr) => {
+                        tmp_vals.clear();
+                        tmp_vals.extend(self.arena.args(intr.args).iter().copied().map(map_val));
+                        let args = new_arena.push_args(&tmp_vals);
+                        let defs = new_arena.push_storages(self.arena.storages(intr.defs));
+                        let uses = new_arena.push_storages(self.arena.storages(intr.uses));
+                        let data = IntrinsicData {
+                            name: intr.name.clone(),
+                            args,
+                            defs,
+                            uses,
+                            reads_mem: intr.reads_mem,
+                            writes_mem: intr.writes_mem,
+                            may_trap: intr.may_trap,
+                        };
+                        Op::Intrinsic(new_arena.push_intrinsic(data))
+                    }
+                    None if inst.width.is_void() => Op::Trap(crate::op::TrapKind::Illegal),
+                    None => Op::Undef,
+                },
                 Op::Trap(k) => Op::Trap(k),
                 Op::Jump(target) => Op::Jump(match target {
                     JumpTarget::Indirect(v) => JumpTarget::Indirect(map_val(v)),
                     other => other,
                 }),
-                Op::Branch(id) => {
-                    let Some(br) = self.arena.branch(id).copied() else {
-                        continue;
-                    };
-                    let taken = match br.taken {
-                        JumpTarget::Indirect(v) => JumpTarget::Indirect(map_val(v)),
-                        other => other,
-                    };
-                    let fallthrough = match br.fallthrough {
-                        JumpTarget::Indirect(v) => JumpTarget::Indirect(map_val(v)),
-                        other => other,
-                    };
-                    Op::Branch(new_arena.push_branch(BranchData {
-                        cond: map_val(br.cond),
-                        taken,
-                        fallthrough,
-                    }))
-                }
-                Op::Switch(id) => {
-                    let Some(sw) = self.arena.switch(id).copied() else {
-                        continue;
-                    };
-                    let cases = new_arena.push_switch_cases(self.arena.switch_cases(sw.cases));
-                    Op::Switch(new_arena.push_switch(SwitchData {
-                        target: map_val(sw.target),
-                        cases,
-                    }))
-                }
+                Op::Branch(id) => match self.arena.branch(id).copied() {
+                    Some(br) => {
+                        let taken = match br.taken {
+                            JumpTarget::Indirect(v) => JumpTarget::Indirect(map_val(v)),
+                            other => other,
+                        };
+                        let fallthrough = match br.fallthrough {
+                            JumpTarget::Indirect(v) => JumpTarget::Indirect(map_val(v)),
+                            other => other,
+                        };
+                        Op::Branch(new_arena.push_branch(BranchData {
+                            cond: map_val(br.cond),
+                            taken,
+                            fallthrough,
+                        }))
+                    }
+                    None => Op::Trap(crate::op::TrapKind::Illegal),
+                },
+                Op::Switch(id) => match self.arena.switch(id).copied() {
+                    Some(sw) => {
+                        let cases = new_arena.push_switch_cases(self.arena.switch_cases(sw.cases));
+                        Op::Switch(new_arena.push_switch(SwitchData {
+                            target: map_val(sw.target),
+                            cases,
+                        }))
+                    }
+                    None => Op::Trap(crate::op::TrapKind::Illegal),
+                },
                 Op::Ret => Op::Ret,
             };
             new_arena.push(op, inst.width, origin);
@@ -775,6 +806,6 @@ impl IrFunction {
         }
         let new_len = new_arena.len();
         self.arena = new_arena;
-        old_len.saturating_sub(new_len)
+        (old_len.saturating_sub(new_len), map)
     }
 }

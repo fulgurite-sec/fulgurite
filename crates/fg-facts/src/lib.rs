@@ -18,6 +18,7 @@ pub mod store;
 
 pub use confidence::{Bucket, Confidence};
 pub use fact::{
-    Claim, EdgeKind, EvidenceKind, Fact, FactError, FactId, Provenance, Slot, Status, Support,
+    CfaStatus, Claim, EdgeKind, EvidenceKind, Fact, FactError, FactId, Provenance, Slot,
+    StackSlotKind, Status, Support,
 };
 pub use store::{FactStore, Inserted, OpSeq, Resolution, StoreError, TIE, Verdict, Warning};

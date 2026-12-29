@@ -24,7 +24,10 @@ mod section;
 
 pub use coff::CoffSymbol;
 pub use debug::{DebugContent, DebugEntry};
-pub use exception::{Arm64Packed, Arm64Xdata, RuntimeFunction, UnwindCode, UnwindInfo, X64Unwind};
+pub use exception::{
+    Arm64EpilogueScope, Arm64Packed, Arm64UnwindCode, Arm64Xdata, RuntimeFunction, UnwindCode,
+    UnwindInfo, X64Unwind,
+};
 pub use exports::{ExportDirectory, ExportEntry};
 pub use header::{DataDirectory, DosHeader, FileHeader, OptionalHeader, RichEntry, RichHeader};
 pub use imports::{BoundImport, DelayFields, ImportEntry, ImportKind, ImportedDll};

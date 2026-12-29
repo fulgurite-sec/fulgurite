@@ -29,6 +29,39 @@ pub enum EdgeKind {
     Indirect,
 }
 
+/// Status of cross-checking a function's tracked stack pointer against unwind
+/// metadata (`.eh_frame` or PE `.pdata`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CfaStatus {
+    /// Tracked stack/frame offsets match the unwind table.
+    Verified = 0,
+    /// Tracked stack/frame offsets disagree with the unwind table.
+    Mismatch = 1,
+    /// No unwind metadata covers this function (or it was dynamic/unreadable).
+    Unavailable = 2,
+}
+
+/// Role of a discovered stack-frame slot relative to the function's entry `sp`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StackSlotKind {
+    /// Function-local variable or spill slot.
+    Local = 0,
+    /// Callee-saved register (or link register) save slot.
+    SavedReg = 1,
+    /// Return address pushed by `call`.
+    ReturnAddr = 2,
+    /// Argument passed on the stack by the caller.
+    IncomingArg = 3,
+    /// Argument placed on the stack for an outgoing call.
+    OutgoingArg = 4,
+    /// Caller-reserved shadow/home space (for example Win64's 32 bytes).
+    ShadowSpace = 5,
+}
+
 /// What a fact says. Ranges are half-open, `[start, end)`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -80,6 +113,39 @@ pub enum Claim {
         entity: Va,
         /// The name.
         name: String,
+    },
+    /// The function at `func` follows calling convention `conv`.
+    CallingConv {
+        /// Function entry address.
+        func: Va,
+        /// Calling convention identifier (e.g. `"sysv-amd64"`, `"win64"`).
+        conv: String,
+    },
+    /// Summary of the stack frame recovered for `func`.
+    StackFrame {
+        /// Function entry address.
+        func: Va,
+        /// Maximum static frame size below entry `sp` in bytes.
+        frame_size: u64,
+        /// True if the function establishes a dedicated frame pointer.
+        uses_fp: bool,
+        /// True if all returning/tail-call paths agree on a balanced `sp`.
+        balanced: bool,
+        /// Result of cross-checking against `.eh_frame` or `.pdata`.
+        cfa: CfaStatus,
+    },
+    /// One stack-frame slot recovered at `offset` bytes from entry `sp`.
+    StackSlot {
+        /// Function entry address.
+        func: Va,
+        /// Signed byte offset relative to entry `sp`.
+        offset: i64,
+        /// Access width in bytes.
+        size: u16,
+        /// Classified role of the slot.
+        role: StackSlotKind,
+        /// True if the slot's address escapes or is dynamically indexed.
+        escaped: bool,
     },
 }
 
@@ -135,6 +201,23 @@ pub enum Slot {
         /// Address of the named entity.
         entity: Va,
     },
+    /// The calling convention of `func`.
+    CallingConv {
+        /// Function entry address.
+        func: Va,
+    },
+    /// The stack frame summary of `func`.
+    StackFrame {
+        /// Function entry address.
+        func: Va,
+    },
+    /// The stack slot at `offset` bytes from entry `sp` in `func`.
+    StackSlot {
+        /// Function entry address.
+        func: Va,
+        /// Signed byte offset relative to entry `sp`.
+        offset: i64,
+    },
 }
 
 impl Claim {
@@ -148,6 +231,9 @@ impl Claim {
             Claim::Edge { from, to, edge } => Slot::Edge { from, to, edge },
             Claim::NoReturn { entry } => Slot::NoReturn { entry },
             Claim::Name { entity, .. } => Slot::Name { entity },
+            Claim::CallingConv { func, .. } => Slot::CallingConv { func },
+            Claim::StackFrame { func, .. } => Slot::StackFrame { func },
+            Claim::StackSlot { func, offset, .. } => Slot::StackSlot { func, offset },
         }
     }
 
@@ -189,6 +275,39 @@ impl Claim {
                 out.push(7);
                 va(out, *entity);
                 encode_str(out, name);
+            }
+            Claim::CallingConv { func, conv } => {
+                out.push(8);
+                va(out, *func);
+                encode_str(out, conv);
+            }
+            Claim::StackFrame {
+                func,
+                frame_size,
+                uses_fp,
+                balanced,
+                cfa,
+            } => {
+                out.push(9);
+                va(out, *func);
+                out.extend_from_slice(&frame_size.to_le_bytes());
+                out.push(u8::from(*uses_fp));
+                out.push(u8::from(*balanced));
+                out.push(*cfa as u8);
+            }
+            Claim::StackSlot {
+                func,
+                offset,
+                size,
+                role,
+                escaped,
+            } => {
+                out.push(10);
+                va(out, *func);
+                out.extend_from_slice(&offset.to_le_bytes());
+                out.extend_from_slice(&size.to_le_bytes());
+                out.push(*role as u8);
+                out.push(u8::from(*escaped));
             }
         }
     }
@@ -400,6 +519,14 @@ impl Fact {
             Claim::Name { name, .. } if name.is_empty() || name.chars().any(char::is_control) => {
                 return Err(FactError::BadName);
             }
+            Claim::CallingConv { conv, .. }
+                if conv.is_empty() || conv.chars().any(char::is_control) =>
+            {
+                return Err(FactError::BadName);
+            }
+            Claim::StackSlot { size: 0, .. } => {
+                return Err(FactError::EmptyRange);
+            }
             _ => {}
         }
         if provenance.pass.is_empty() {
@@ -575,5 +702,183 @@ mod tests {
             FactError::NoPass
         );
         assert!(mk(code(4, 8), Status::Declared, half, ev()).is_ok());
+        assert_eq!(
+            mk(
+                Claim::CallingConv {
+                    func: Va(0x1000),
+                    conv: "".into()
+                },
+                Status::Inferred,
+                half,
+                ev()
+            )
+            .unwrap_err(),
+            FactError::BadName
+        );
+        assert_eq!(
+            mk(
+                Claim::CallingConv {
+                    func: Va(0x1000),
+                    conv: "win\n64".into()
+                },
+                Status::Inferred,
+                half,
+                ev()
+            )
+            .unwrap_err(),
+            FactError::BadName
+        );
+        assert_eq!(
+            mk(
+                Claim::StackSlot {
+                    func: Va(0x1000),
+                    offset: -8,
+                    size: 0,
+                    role: StackSlotKind::Local,
+                    escaped: false,
+                },
+                Status::Inferred,
+                half,
+                ev()
+            )
+            .unwrap_err(),
+            FactError::EmptyRange
+        );
+    }
+
+    #[test]
+    fn stack_and_abi_claims_have_distinct_ids_and_slots() {
+        let mk = |c: Claim, p: &str, status: Status, conf: f32| {
+            Fact::new(
+                c,
+                status,
+                Confidence::new(conf).unwrap(),
+                Provenance::new(p, 1),
+                ev(),
+            )
+            .unwrap()
+        };
+        let cc1 = mk(
+            Claim::CallingConv {
+                func: Va(0x1000),
+                conv: "sysv-amd64".into(),
+            },
+            "ir.abi",
+            Status::Inferred,
+            0.9,
+        );
+        let cc2 = mk(
+            Claim::CallingConv {
+                func: Va(0x1000),
+                conv: "win64".into(),
+            },
+            "user",
+            Status::User,
+            1.0,
+        );
+        assert_ne!(cc1.id(), cc2.id());
+        assert_eq!(cc1.claim().slot(), cc2.claim().slot());
+        assert_eq!(cc1.claim().slot(), Slot::CallingConv { func: Va(0x1000) });
+
+        let sf1 = mk(
+            Claim::StackFrame {
+                func: Va(0x1000),
+                frame_size: 32,
+                uses_fp: true,
+                balanced: true,
+                cfa: CfaStatus::Verified,
+            },
+            "ir.stack",
+            Status::Inferred,
+            0.98,
+        );
+        let sf2 = mk(
+            Claim::StackFrame {
+                func: Va(0x1000),
+                frame_size: 32,
+                uses_fp: true,
+                balanced: true,
+                cfa: CfaStatus::Mismatch,
+            },
+            "ir.stack",
+            Status::Inferred,
+            0.5,
+        );
+        assert_ne!(sf1.id(), sf2.id());
+        assert_eq!(sf1.claim().slot(), sf2.claim().slot());
+        assert_eq!(sf1.claim().slot(), Slot::StackFrame { func: Va(0x1000) });
+
+        let sl1 = mk(
+            Claim::StackSlot {
+                func: Va(0x1000),
+                offset: -16,
+                size: 8,
+                role: StackSlotKind::Local,
+                escaped: false,
+            },
+            "ir.stack",
+            Status::Inferred,
+            0.9,
+        );
+        let sl2 = mk(
+            Claim::StackSlot {
+                func: Va(0x1000),
+                offset: -24,
+                size: 8,
+                role: StackSlotKind::SavedReg,
+                escaped: false,
+            },
+            "ir.stack",
+            Status::Inferred,
+            0.9,
+        );
+        let sl3 = mk(
+            Claim::StackSlot {
+                func: Va(0x1000),
+                offset: -16,
+                size: 8,
+                role: StackSlotKind::Local,
+                escaped: true,
+            },
+            "user",
+            Status::User,
+            1.0,
+        );
+        assert_ne!(sl1.id(), sl2.id());
+        assert_ne!(sl1.id(), sl3.id());
+        assert_eq!(sl1.claim().slot(), sl3.claim().slot());
+        assert_ne!(sl1.claim().slot(), sl2.claim().slot());
+        assert_eq!(
+            sl1.claim().slot(),
+            Slot::StackSlot {
+                func: Va(0x1000),
+                offset: -16
+            }
+        );
+
+        let mut store = crate::FactStore::new();
+        let cc1_id = cc1.id();
+        let cc2_id = cc2.id();
+        store.insert(cc1).unwrap();
+        store.insert(cc2).unwrap();
+        assert_eq!(
+            store
+                .resolve(&Slot::CallingConv { func: Va(0x1000) })
+                .verdict,
+            crate::Verdict::Accepted(cc2_id)
+        );
+        assert_ne!(cc1_id, cc2_id);
+        let sl3_id = sl3.id();
+        store.insert(sl1).unwrap();
+        store.insert(sl3).unwrap();
+        assert_eq!(
+            store
+                .resolve(&Slot::StackSlot {
+                    func: Va(0x1000),
+                    offset: -16
+                })
+                .verdict,
+            crate::Verdict::Accepted(sl3_id)
+        );
     }
 }

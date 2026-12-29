@@ -113,7 +113,35 @@ pub struct Arm64Packed {
     pub frame_size: u32,
 }
 
-/// ARM64 `.xdata` record header.
+/// One non-packed epilogue scope entry from a PE ARM64 `.xdata` record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Arm64EpilogueScope {
+    /// Byte offset of the epilogue start relative to the function start.
+    pub start_offset: u32,
+    /// Starting byte index inside `Arm64Xdata::codes` raw stream.
+    pub start_index: u32,
+}
+
+/// One decoded Microsoft ARM64 `.xdata` unwind opcode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Arm64UnwindCode {
+    /// Byte index in the `.xdata` unwind-code stream.
+    pub byte_index: u32,
+    /// Opcode mnemonic (for example `"alloc_s"`, `"save_fplr_x"`, `"set_fp"`).
+    pub op: &'static str,
+    /// Signed stack-pointer delta produced by executing this prologue instruction.
+    pub sp_delta: i32,
+    /// Offset from `sp` established for `fp` (`x29`), when this is `set_fp`/`add_fp`.
+    pub fp_offset: Option<u32>,
+    /// True for `end` (`0xe4`).
+    pub is_end: bool,
+    /// True for `end_c` (`0xe5`).
+    pub is_end_c: bool,
+}
+
+/// ARM64 `.xdata` record header and decoded unwind codes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct Arm64Xdata {
@@ -129,6 +157,10 @@ pub struct Arm64Xdata {
     pub epilogue_count: u32,
     /// Unwind code words.
     pub code_words: u32,
+    /// Non-packed epilogue scopes (empty when `epilogue_packed`).
+    pub epilogues: Vec<Arm64EpilogueScope>,
+    /// Decoded unwind codes from the `.xdata` code-word stream.
+    pub codes: Vec<Arm64UnwindCode>,
     /// The header word(s).
     pub span: Span,
 }
@@ -391,13 +423,269 @@ fn arm64_unwind(image: &Image<'_>, word: u32) -> Option<UnwindInfo> {
         code_words = (x >> 16) & 0xff;
         len = 8;
     }
+    let epilogue_packed = (v >> 21) & 1 != 0;
+    let mut epilogues = Vec::new();
+    let mut cursor = u64::from(word) + len;
+    if !epilogue_packed {
+        for _ in 0..epilogue_count.min(4096) {
+            let Ok(ew) = image.u32(cursor) else {
+                break;
+            };
+            epilogues.push(Arm64EpilogueScope {
+                start_offset: (ew.value & 0x3_ffff) * 4,
+                start_index: ew.value >> 22,
+            });
+            cursor += 4;
+        }
+    }
+    let code_bytes_len = u64::from(code_words.min(256)) * 4;
+    let codes = match image.bytes(cursor, code_bytes_len) {
+        Ok(raw) => decode_arm64_unwind_codes(raw),
+        Err(_) => Vec::new(),
+    };
     Some(UnwindInfo::Arm64Xdata(Arm64Xdata {
         function_length: (v & 0x3_ffff) * 4,
         version: ((v >> 18) & 3) as u8,
         exception_data: (v >> 20) & 1 != 0,
-        epilogue_packed: (v >> 21) & 1 != 0,
+        epilogue_packed,
         epilogue_count,
         code_words,
+        epilogues,
+        codes,
         span: Span::new(h.span.offset.0, len),
     }))
+}
+
+fn decode_arm64_unwind_codes(raw: &[u8]) -> Vec<Arm64UnwindCode> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < raw.len() {
+        let b0 = raw[i];
+        let bi = i as u32;
+        let mk = |op: &'static str, sp_delta: i32, fp_offset: Option<u32>| Arm64UnwindCode {
+            byte_index: bi,
+            op,
+            sp_delta,
+            fp_offset,
+            is_end: false,
+            is_end_c: false,
+        };
+        match b0 {
+            0x00..=0x1f => {
+                out.push(mk("alloc_s", -(i32::from(b0 & 0x1f) * 16), None));
+                i += 1;
+            }
+            0x20..=0x3f => {
+                out.push(mk("save_r19r20_x", -(i32::from(b0 & 0x1f) * 8), None));
+                i += 1;
+            }
+            0x40..=0x7f => {
+                out.push(mk("save_fplr", 0, None));
+                i += 1;
+            }
+            0x80..=0xbf => {
+                out.push(mk("save_fplr_x", -((i32::from(b0 & 0x3f) + 1) * 8), None));
+                i += 1;
+            }
+            0xc0..=0xc7 => {
+                let Some(&b1) = raw.get(i + 1) else { break };
+                let units = (i32::from(b0 & 0x07) << 8) | i32::from(b1);
+                out.push(mk("alloc_m", -(units * 16), None));
+                i += 2;
+            }
+            0xc8..=0xcb => {
+                if raw.get(i + 1).is_none() {
+                    break;
+                }
+                out.push(mk("save_regp", 0, None));
+                i += 2;
+            }
+            0xcc..=0xcf => {
+                let Some(&b1) = raw.get(i + 1) else { break };
+                out.push(mk("save_regp_x", -((i32::from(b1 & 0x3f) + 1) * 8), None));
+                i += 2;
+            }
+            0xd0..=0xd3 => {
+                if raw.get(i + 1).is_none() {
+                    break;
+                }
+                out.push(mk("save_reg", 0, None));
+                i += 2;
+            }
+            0xd4..=0xd5 => {
+                let Some(&b1) = raw.get(i + 1) else { break };
+                out.push(mk("save_reg_x", -((i32::from(b1 & 0x1f) + 1) * 8), None));
+                i += 2;
+            }
+            0xd6..=0xd7 => {
+                if raw.get(i + 1).is_none() {
+                    break;
+                }
+                out.push(mk("save_lrpair", 0, None));
+                i += 2;
+            }
+            0xd8..=0xd9 => {
+                if raw.get(i + 1).is_none() {
+                    break;
+                }
+                out.push(mk("save_fregp", 0, None));
+                i += 2;
+            }
+            0xda..=0xdb => {
+                let Some(&b1) = raw.get(i + 1) else { break };
+                out.push(mk("save_fregp_x", -((i32::from(b1 & 0x3f) + 1) * 8), None));
+                i += 2;
+            }
+            0xdc..=0xdd => {
+                if raw.get(i + 1).is_none() {
+                    break;
+                }
+                out.push(mk("save_freg", 0, None));
+                i += 2;
+            }
+            0xde => {
+                let Some(&b1) = raw.get(i + 1) else { break };
+                out.push(mk("save_freg_x", -((i32::from(b1 & 0x1f) + 1) * 8), None));
+                i += 2;
+            }
+            0xe0 => {
+                let (Some(&b1), Some(&b2), Some(&b3)) =
+                    (raw.get(i + 1), raw.get(i + 2), raw.get(i + 3))
+                else {
+                    break;
+                };
+                let units = (i32::from(b1) << 16) | (i32::from(b2) << 8) | i32::from(b3);
+                out.push(mk("alloc_l", units.saturating_mul(-16), None));
+                i += 4;
+            }
+            0xe1 => {
+                out.push(mk("set_fp", 0, Some(0)));
+                i += 1;
+            }
+            0xe2 => {
+                let Some(&b1) = raw.get(i + 1) else { break };
+                out.push(mk("add_fp", 0, Some(u32::from(b1) * 8)));
+                i += 2;
+            }
+            0xe3 => {
+                out.push(mk("nop", 0, None));
+                i += 1;
+            }
+            0xe4 => {
+                out.push(Arm64UnwindCode {
+                    byte_index: bi,
+                    op: "end",
+                    sp_delta: 0,
+                    fp_offset: None,
+                    is_end: true,
+                    is_end_c: false,
+                });
+                i += 1;
+            }
+            0xe5 => {
+                out.push(Arm64UnwindCode {
+                    byte_index: bi,
+                    op: "end_c",
+                    sp_delta: 0,
+                    fp_offset: None,
+                    is_end: false,
+                    is_end_c: true,
+                });
+                i += 1;
+            }
+            0xe6 => {
+                out.push(mk("save_next", 0, None));
+                i += 1;
+            }
+            0xe7 => {
+                let (Some(&b1), Some(&b2)) = (raw.get(i + 1), raw.get(i + 2)) else {
+                    break;
+                };
+                let is_writeback = (b1 & 0x20) != 0;
+                // Bits [7:6] of b2 encode register class: 00=X (8B), 01=D (8B), 10=Q (16B).
+                let reg_class = (b2 >> 6) & 0x3;
+                let unit = if reg_class == 2 { 16 } else { 8 };
+                let sp_delta = if is_writeback {
+                    -((i32::from(b2 & 0x3f) + 1) * unit)
+                } else {
+                    0
+                };
+                out.push(mk("save_any_reg", sp_delta, None));
+                i += 3;
+            }
+            0xe8 => {
+                out.push(mk("trap_frame", 0, None));
+                i += 1;
+            }
+            0xe9 => {
+                out.push(mk("machine_frame", 0, None));
+                i += 1;
+            }
+            0xea => {
+                out.push(mk("context", 0, None));
+                i += 1;
+            }
+            0xeb => {
+                out.push(mk("ec_context", 0, None));
+                i += 1;
+            }
+            0xec => {
+                out.push(mk("clear_unwound_to_call", 0, None));
+                i += 1;
+            }
+            0xfc => {
+                out.push(mk("pac_sign_lr", 0, None));
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_arm64_xdata_unwind_codes() {
+        // save_fplr_x(4 => -32), set_fp, alloc_s(3 => -48), save_r19r20_x(2 => -16), end, nop
+        let raw = [0x83, 0xe1, 0x03, 0x22, 0xe4, 0xe3];
+        let codes = decode_arm64_unwind_codes(&raw);
+        assert_eq!(codes.len(), 6);
+        assert_eq!(codes[0].op, "save_fplr_x");
+        assert_eq!(codes[0].sp_delta, -32);
+        assert_eq!(codes[1].op, "set_fp");
+        assert_eq!(codes[1].fp_offset, Some(0));
+        assert_eq!(codes[2].op, "alloc_s");
+        assert_eq!(codes[2].sp_delta, -48);
+        assert_eq!(codes[3].op, "save_r19r20_x");
+        assert_eq!(codes[3].sp_delta, -16);
+        assert!(codes[4].is_end);
+        assert_eq!(codes[5].op, "nop");
+
+        // alloc_m(0x102 => -0x1020), add_fp(4 => +32), alloc_l(0x000100 => -0x1000)
+        let large = [0xc1, 0x02, 0xe2, 0x04, 0xe0, 0x00, 0x01, 0x00, 0xe4];
+        let lc = decode_arm64_unwind_codes(&large);
+        assert_eq!(lc[0].sp_delta, -0x1020);
+        assert_eq!(lc[1].fp_offset, Some(32));
+        assert_eq!(lc[2].sp_delta, -0x1000);
+        assert!(lc[3].is_end);
+
+        // save_any_reg: paired integer writeback (unit=8 -> -(2+1)*8 = -24),
+        // single Q-register writeback (reg_class=2, unit=16 -> -(1+1)*16 = -32).
+        let any_reg = [0xe7, 0x60, 0x02, 0xe7, 0x28, 0x81, 0xe4];
+        let ac = decode_arm64_unwind_codes(&any_reg);
+        assert_eq!(ac[0].op, "save_any_reg");
+        assert_eq!(ac[0].sp_delta, -24);
+        assert_eq!(ac[1].op, "save_any_reg");
+        assert_eq!(ac[1].sp_delta, -32);
+
+        // Truncated multi-byte opcodes stop cleanly without panicking.
+        assert!(decode_arm64_unwind_codes(&[0xc0]).is_empty());
+        assert!(decode_arm64_unwind_codes(&[0xe0, 0x01, 0x02]).is_empty());
+        assert!(decode_arm64_unwind_codes(&[0xe7, 0x40]).is_empty());
+        // Unknown opcode stops cleanly.
+        assert_eq!(decode_arm64_unwind_codes(&[0x02, 0xff, 0xe4]).len(), 1);
+    }
 }

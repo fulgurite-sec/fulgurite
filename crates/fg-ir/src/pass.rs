@@ -36,6 +36,10 @@ impl PassId {
     pub const SSA_CONSTRUCT: PassId = PassId("ssa.construct");
     /// Dead arena instruction compaction pass.
     pub const ARENA_COMPACT: PassId = PassId("ir.compact");
+    /// Stack-pointer tracking and unwind CFA cross-check pass.
+    pub const STACK_TRACK: PassId = PassId("ir.stack");
+    /// Call-site ABI lowering pass.
+    pub const ABI_LOWER: PassId = PassId("ir.abi");
 }
 
 impl fmt::Display for PassId {

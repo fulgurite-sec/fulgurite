@@ -128,6 +128,7 @@ pub static X86_64_REG_FILE: RegisterFile = RegisterFile {
     fp: Some(Reg(Register::RBP as u16)),
     ptr_width: Width::W64,
     endian: Endian::Little,
+    call_pushes_ret_addr: true,
 };
 
 static X86_32_REGS: &[RegInfo] = &[
@@ -163,6 +164,7 @@ pub static X86_32_REG_FILE: RegisterFile = RegisterFile {
     fp: Some(Reg(Register::RBP as u16)),
     ptr_width: Width::W32,
     endian: Endian::Little,
+    call_pushes_ret_addr: true,
 };
 
 // --- Calling conventions ---
@@ -233,6 +235,41 @@ static WIN64_CALLEE: &[Reg] = &[
     Reg(Register::XMM15 as u16),
 ];
 
+static GO_X64_INT_ARGS: &[Reg] = &[
+    Reg(Register::RAX as u16),
+    Reg(Register::RBX as u16),
+    Reg(Register::RCX as u16),
+    Reg(Register::RDI as u16),
+    Reg(Register::RSI as u16),
+    Reg(Register::R8 as u16),
+    Reg(Register::R9 as u16),
+    Reg(Register::R10 as u16),
+    Reg(Register::R11 as u16),
+];
+static GO_X64_FP_ARGS: &[Reg] = &[
+    Reg(Register::XMM0 as u16),
+    Reg(Register::XMM1 as u16),
+    Reg(Register::XMM2 as u16),
+    Reg(Register::XMM3 as u16),
+    Reg(Register::XMM4 as u16),
+    Reg(Register::XMM5 as u16),
+    Reg(Register::XMM6 as u16),
+    Reg(Register::XMM7 as u16),
+    Reg(Register::XMM8 as u16),
+    Reg(Register::XMM9 as u16),
+    Reg(Register::XMM10 as u16),
+    Reg(Register::XMM11 as u16),
+    Reg(Register::XMM12 as u16),
+    Reg(Register::XMM13 as u16),
+    Reg(Register::XMM14 as u16),
+];
+static GO_X64_CALLEE: &[Reg] = &[
+    Reg(Register::RBP as u16),
+    Reg(Register::RSP as u16),
+    Reg(Register::R14 as u16),
+];
+static GO_X64_ABI0_CALLEE: &[Reg] = &[Reg(Register::RBP as u16), Reg(Register::RSP as u16)];
+
 /// Calling conventions for x86-64.
 pub static X86_64_CONVS: &[CallingConvention] = &[
     CallingConvention {
@@ -242,6 +279,7 @@ pub static X86_64_CONVS: &[CallingConvention] = &[
         int_ret: SYSV_INT_RET,
         fp_ret: SYSV_FP_RET,
         callee_saved: SYSV_CALLEE,
+        callee_saved_low: &[],
         stack_align: 16,
         shadow_space: 0,
         red_zone: 128,
@@ -254,8 +292,35 @@ pub static X86_64_CONVS: &[CallingConvention] = &[
         int_ret: WIN64_INT_RET,
         fp_ret: WIN64_FP_RET,
         callee_saved: WIN64_CALLEE,
+        callee_saved_low: &[],
         stack_align: 16,
         shadow_space: 32,
+        red_zone: 0,
+        cleanup: StackCleanup::Caller,
+    },
+    CallingConvention {
+        name: "go-abi-internal",
+        int_args: GO_X64_INT_ARGS,
+        fp_args: GO_X64_FP_ARGS,
+        int_ret: GO_X64_INT_ARGS,
+        fp_ret: GO_X64_FP_ARGS,
+        callee_saved: GO_X64_CALLEE,
+        callee_saved_low: &[],
+        stack_align: 8,
+        shadow_space: 0,
+        red_zone: 0,
+        cleanup: StackCleanup::Caller,
+    },
+    CallingConvention {
+        name: "go-abi0",
+        int_args: &[],
+        fp_args: &[],
+        int_ret: &[],
+        fp_ret: &[],
+        callee_saved: GO_X64_ABI0_CALLEE,
+        callee_saved_low: &[],
+        stack_align: 8,
+        shadow_space: 0,
         red_zone: 0,
         cleanup: StackCleanup::Caller,
     },
@@ -263,6 +328,7 @@ pub static X86_64_CONVS: &[CallingConvention] = &[
 
 static X86_32_INT_RET: &[Reg] = &[Reg(Register::RAX as u16), Reg(Register::RDX as u16)];
 static X86_32_FASTCALL_ARGS: &[Reg] = &[Reg(Register::RCX as u16), Reg(Register::RDX as u16)];
+static X86_32_THISCALL_ARGS: &[Reg] = &[Reg(Register::RCX as u16)];
 static X86_32_CALLEE: &[Reg] = &[
     Reg(Register::RBX as u16),
     Reg(Register::RBP as u16),
@@ -270,6 +336,7 @@ static X86_32_CALLEE: &[Reg] = &[
     Reg(Register::RSI as u16),
     Reg(Register::RDI as u16),
 ];
+static GO_X86_32_CALLEE: &[Reg] = &[Reg(Register::RBP as u16), Reg(Register::RSP as u16)];
 
 /// Calling conventions for x86-32.
 pub static X86_32_CONVS: &[CallingConvention] = &[
@@ -280,6 +347,7 @@ pub static X86_32_CONVS: &[CallingConvention] = &[
         int_ret: X86_32_INT_RET,
         fp_ret: &[],
         callee_saved: X86_32_CALLEE,
+        callee_saved_low: &[],
         stack_align: 4,
         shadow_space: 0,
         red_zone: 0,
@@ -292,6 +360,7 @@ pub static X86_32_CONVS: &[CallingConvention] = &[
         int_ret: X86_32_INT_RET,
         fp_ret: &[],
         callee_saved: X86_32_CALLEE,
+        callee_saved_low: &[],
         stack_align: 4,
         shadow_space: 0,
         red_zone: 0,
@@ -304,10 +373,37 @@ pub static X86_32_CONVS: &[CallingConvention] = &[
         int_ret: X86_32_INT_RET,
         fp_ret: &[],
         callee_saved: X86_32_CALLEE,
+        callee_saved_low: &[],
         stack_align: 4,
         shadow_space: 0,
         red_zone: 0,
         cleanup: StackCleanup::Callee,
+    },
+    CallingConvention {
+        name: "thiscall",
+        int_args: X86_32_THISCALL_ARGS,
+        fp_args: &[],
+        int_ret: X86_32_INT_RET,
+        fp_ret: &[],
+        callee_saved: X86_32_CALLEE,
+        callee_saved_low: &[],
+        stack_align: 4,
+        shadow_space: 0,
+        red_zone: 0,
+        cleanup: StackCleanup::Callee,
+    },
+    CallingConvention {
+        name: "go-abi0",
+        int_args: &[],
+        fp_args: &[],
+        int_ret: &[],
+        fp_ret: &[],
+        callee_saved: GO_X86_32_CALLEE,
+        callee_saved_low: &[],
+        stack_align: 4,
+        shadow_space: 0,
+        red_zone: 0,
+        cleanup: StackCleanup::Caller,
     },
 ];
 

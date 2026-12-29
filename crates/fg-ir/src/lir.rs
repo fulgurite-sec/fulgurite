@@ -659,7 +659,10 @@ impl LirBuilder {
         let cid = self.arena.push_call(CallData {
             target: CallTarget::Direct(target),
             args: crate::op::ArgRange::EMPTY,
+            arg_storages: crate::op::StorageRange::EMPTY,
             rets: crate::op::ArgRange::EMPTY,
+            ret_storages: crate::op::StorageRange::EMPTY,
+            sp_val: None,
             conv: None,
         });
         self.emit(Op::Call(cid), Width::VOID)
@@ -670,7 +673,10 @@ impl LirBuilder {
         let cid = self.arena.push_call(CallData {
             target: CallTarget::Indirect(target),
             args: crate::op::ArgRange::EMPTY,
+            arg_storages: crate::op::StorageRange::EMPTY,
             rets: crate::op::ArgRange::EMPTY,
+            ret_storages: crate::op::StorageRange::EMPTY,
+            sp_val: None,
             conv: None,
         });
         self.emit(Op::Call(cid), Width::VOID)

@@ -262,10 +262,17 @@ pub enum CallTarget {
 pub struct CallData {
     /// Called target.
     pub target: CallTarget,
-    /// Call arguments (empty in raw LIR; populated by ABI lowering in MIR).
+    /// Call argument values (empty in raw LIR; populated by ABI lowering).
     pub args: ArgRange,
-    /// Call return values (empty in raw LIR; populated by ABI lowering in MIR).
+    /// Backing storage locations paired 1:1 with `args` when populated.
+    pub arg_storages: StorageRange,
+    /// Call return values (empty in raw LIR; populated by ABI lowering).
     pub rets: ArgRange,
+    /// Backing storage locations paired 1:1 with `rets` when populated.
+    pub ret_storages: StorageRange,
+    /// Stack pointer value entering the call (when stripped from pre-call writes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sp_val: Option<ValId>,
     /// Calling convention name, if resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conv: Option<&'static str>,
@@ -695,6 +702,9 @@ impl Op {
                     if let CallTarget::Indirect(t) = call.target {
                         f(t);
                     }
+                    if let Some(sp_v) = call.sp_val {
+                        f(sp_v);
+                    }
                     for &v in arena.args(call.args) {
                         f(v);
                     }
@@ -846,6 +856,9 @@ impl Op {
                 let ranges = arena.call_mut(*id).map(|call| {
                     if let CallTarget::Indirect(t) = &mut call.target {
                         *t = f(*t);
+                    }
+                    if let Some(sp_v) = &mut call.sp_val {
+                        *sp_v = f(*sp_v);
                     }
                     (call.args, call.rets)
                 });

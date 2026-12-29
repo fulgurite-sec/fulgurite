@@ -67,6 +67,7 @@ static TEST_RF: RegisterFile = RegisterFile {
     fp: None,
     ptr_width: Width::W64,
     endian: Endian::Little,
+    call_pushes_ret_addr: false,
 };
 
 fn eval_single_builder(b: LirBuilder) -> (EvalState, EvalStop) {
@@ -1152,6 +1153,7 @@ fn slot_table_o1_lookup_and_verifier_flag_pass_entry_phi() {
         fp: None,
         ptr_width: Width::W64,
         endian: Endian::Little,
+        call_pushes_ret_addr: false,
     };
     assert_eq!(SPARSE_RF.slot_of(Reg(5)), Some(0));
     assert_eq!(SPARSE_RF.slot_of(Reg(2)), Some(1));
@@ -1606,5 +1608,229 @@ fn verify_ssa_malformed_cfgs_do_not_panic_or_hang() {
     assert!(
         errs.iter().any(|e| e.message.contains("strictly sorted")),
         "expected sorted-switch error, got {errs:?}"
+    );
+}
+
+#[test]
+fn call_arg_ret_storages_eval_format_verify_and_compact() {
+    use fg_ir::{CallData, CallTarget, StorageRange};
+    const RSP: Reg = Reg(4);
+    static CALL_REGS: &[RegInfo] = &[
+        RegInfo {
+            reg: RAX,
+            slot: 0,
+            name: "rax",
+            bits: 64,
+            class: RegClass::Gpr,
+        },
+        RegInfo {
+            reg: RBX,
+            slot: 1,
+            name: "rbx",
+            bits: 64,
+            class: RegClass::Gpr,
+        },
+        RegInfo {
+            reg: RCX,
+            slot: 2,
+            name: "rcx",
+            bits: 64,
+            class: RegClass::Gpr,
+        },
+        RegInfo {
+            reg: RDI,
+            slot: 3,
+            name: "rdi",
+            bits: 64,
+            class: RegClass::Gpr,
+        },
+        RegInfo {
+            reg: RSP,
+            slot: 4,
+            name: "rsp",
+            bits: 64,
+            class: RegClass::Sp,
+        },
+    ];
+    static CALL_RF: RegisterFile = RegisterFile {
+        regs: CALL_REGS,
+        slot_table: &[],
+        flags: TEST_FLAGS,
+        sp: Some(RSP),
+        fp: None,
+        ptr_width: Width::W64,
+        endian: Endian::Little,
+        call_pushes_ret_addr: true,
+    };
+
+    let mut ir = IrFunction::new(Va(0x2000), Tier::Lir, true, Width::W64, Endian::Little);
+    let pass = ir.arena.intern_pass(PassId::LIFT);
+    let o = Origin {
+        insns: VaSpan::One(Va(0x2000)),
+        pass,
+        rewrite_of: None,
+    };
+    let bb0 = ir.push_block(Some(Va(0x2000)), vec![]);
+    let dead = ir.arena.push(Op::Const(0xdead), Width::W64, o);
+    let c1 = ir.arena.push(Op::Const(42), Width::W64, o);
+    let sp0 = ir.arena.push(
+        Op::Param {
+            index: 0,
+            storage: Some(Storage::Reg(RSP)),
+        },
+        Width::W64,
+        o,
+    );
+    let neg8 = ir.arena.push(Op::Const((-8i64) as u64), Width::W64, o);
+    let sp1 = ir.arena.push(Op::Add(sp0, neg8), Width::W64, o);
+    let args = ir.arena.push_args(&[c1]);
+    let arg_stors = ir.arena.push_storages(&[Storage::Reg(RDI)]);
+    // Live return value in rax + dead return value in rbx (dropped by compact).
+    let r_rax = ir.arena.push(Op::Read(Storage::Reg(RAX)), Width::W64, o);
+    let r_rbx = ir.arena.push(Op::Read(Storage::Reg(RBX)), Width::W64, o);
+    let rets = ir.arena.push_args(&[r_rax, r_rbx]);
+    let ret_stors = ir
+        .arena
+        .push_storages(&[Storage::Reg(RAX), Storage::Reg(RBX)]);
+    let cid = ir.arena.push_call(CallData {
+        target: CallTarget::Direct(Va(0x3000)),
+        args,
+        arg_storages: arg_stors,
+        rets,
+        ret_storages: ret_stors,
+        sp_val: Some(sp1),
+        conv: Some("sysv-amd64"),
+    });
+    let call = ir.arena.push(Op::Call(cid), Width::VOID, o);
+    let w_rax = ir.arena.push(
+        Op::Write {
+            dst: Storage::Reg(RAX),
+            val: r_rax,
+        },
+        Width::VOID,
+        o,
+    );
+    let ret = ir.arena.push(Op::Ret, Width::VOID, o);
+    ir.blocks[bb0.0 as usize]
+        .insts
+        .extend([c1, sp0, neg8, sp1, call, r_rax, w_rax, ret]);
+
+    // Verify before compaction (r_rbx is dead so compact drops it in lockstep).
+    // Before compact, r_rbx is still in arena so verify_function passes.
+    verify_function(&ir).expect("call with arg/ret storages verifies");
+    let text = format_function(&ir, &CALL_RF, &FormatOptions::default());
+    assert!(
+        text.contains("call<sysv-amd64> 0x3000(rdi=v"),
+        "unexpected formatted call: {text}"
+    );
+    assert!(
+        text.contains(" -> (rax=v"),
+        "missing ret annotation: {text}"
+    );
+
+    // Eval applies arg_storages and sp_val before stopping at CallDirect.
+    let mut state = EvalState::new(&CALL_RF);
+    state
+        .set_reg(&CALL_RF, RSP, EvalVal::defined(Width::W64, 0x7000))
+        .unwrap();
+    let stop = eval_function(&ir, &CALL_RF, &mut state).unwrap();
+    assert_eq!(stop, EvalStop::CallDirect(Va(0x3000)));
+    assert_eq!(
+        state.get_reg(&CALL_RF, RDI),
+        Some(EvalVal::defined(Width::W64, 42))
+    );
+    assert_eq!(
+        state.get_reg(&CALL_RF, RSP),
+        Some(EvalVal::defined(Width::W64, 0x6ff8))
+    );
+
+    // Compact removes `dead` and `r_rbx` and keeps `rets`/`ret_storages` paired.
+    let (removed, map) = ir.compact_with_map();
+    assert_eq!(removed, 2);
+    assert_eq!(map[dead.0 as usize], fg_ir::ValId(u32::MAX));
+    assert_eq!(map[r_rbx.0 as usize], fg_ir::ValId(u32::MAX));
+    let call_after = ir.blocks[0]
+        .insts
+        .iter()
+        .find_map(|&v| match ir.arena.inst(v)?.op {
+            Op::Call(id) => ir.arena.call(id),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(call_after.rets.len, 1);
+    assert_eq!(call_after.ret_storages.len, 1);
+    assert_eq!(
+        ir.arena.storages(call_after.ret_storages),
+        &[Storage::Reg(RAX)]
+    );
+    assert!(call_after.sp_val.is_some());
+    fg_ir::verify_ssa(&ir).expect("compacted SSA verifies");
+
+    // Verifier rejects mismatched arg_storages length and non-ptr sp_val.
+    let mut bad = ir.clone();
+    let bad_c = bad.arena.push_call(CallData {
+        target: CallTarget::Direct(Va(0x4000)),
+        args: fg_ir::ArgRange::EMPTY,
+        arg_storages: StorageRange { start: 0, len: 1 },
+        rets: fg_ir::ArgRange::EMPTY,
+        ret_storages: StorageRange::EMPTY,
+        sp_val: Some(fg_ir::ValId(0)),
+        conv: None,
+    });
+    let bad_w = bad.arena.push(
+        Op::Const(1),
+        Width::W32,
+        Origin {
+            insns: VaSpan::None,
+            pass: PassIdx(0),
+            rewrite_of: None,
+        },
+    );
+    bad.arena.call_mut(bad_c).unwrap().sp_val = Some(bad_w);
+    let bad_call_id = bad.arena.push(
+        Op::Call(bad_c),
+        Width::VOID,
+        Origin {
+            insns: VaSpan::None,
+            pass: PassIdx(0),
+            rewrite_of: None,
+        },
+    );
+    bad.blocks[0].insts.insert(0, bad_call_id);
+    bad.blocks[0].insts.insert(0, bad_w);
+    let errs = verify_function(&bad).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("arg_storages length"))
+    );
+    assert!(errs.iter().any(|e| e.message.contains("sp_val has width")));
+
+    // Malformed missing pool entry in compact_with_map must not shift ValIds.
+    let mut malf = IrFunction::new(Va(0x5000), Tier::Lir, false, Width::W64, Endian::Little);
+    let p = malf.arena.intern_pass(PassId::LIFT);
+    let mo = Origin {
+        insns: VaSpan::One(Va(0x5000)),
+        pass: p,
+        rewrite_of: None,
+    };
+    let mb0 = malf.push_block(Some(Va(0x5000)), vec![]);
+    let bad_intr = malf
+        .arena
+        .push(Op::Intrinsic(fg_ir::IntrinsicId(99)), Width::W64, mo);
+    let keep_c = malf.arena.push(Op::Const(7), Width::W64, mo);
+    let keep_add = malf.arena.push(Op::Add(keep_c, keep_c), Width::W64, mo);
+    let mret = malf.arena.push(Op::Ret, Width::VOID, mo);
+    malf.blocks[mb0.0 as usize]
+        .insts
+        .extend([bad_intr, keep_c, keep_add, mret]);
+    let (_rem, mmap) = malf.compact_with_map();
+    assert_eq!(malf.arena.len(), 4);
+    assert_eq!(
+        malf.arena.inst(mmap[keep_c.0 as usize]).unwrap().op,
+        Op::Const(7)
+    );
+    assert_eq!(
+        malf.arena.inst(mmap[keep_add.0 as usize]).unwrap().op,
+        Op::Add(mmap[keep_c.0 as usize], mmap[keep_c.0 as usize])
     );
 }

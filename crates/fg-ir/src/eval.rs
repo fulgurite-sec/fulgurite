@@ -1050,6 +1050,26 @@ fn eval_inst(
             let call = arena
                 .call(id)
                 .ok_or_else(|| EvalError::InvalidIr(format!("call {} missing", id.0)))?;
+            if !call.arg_storages.is_empty() {
+                let storages = arena.storages(call.arg_storages);
+                let vals = arena.args(call.args);
+                if storages.len() != vals.len() {
+                    return Err(EvalError::InvalidIr(format!(
+                        "call {} arg_storages ({}) != args ({})",
+                        id.0,
+                        storages.len(),
+                        vals.len()
+                    )));
+                }
+                for (&dst, &val_id) in storages.iter().zip(vals.iter()) {
+                    let v = state.get_val(val_id)?;
+                    state.write_storage(rf, dst, v)?;
+                }
+            }
+            if let (Some(sp_reg), Some(sp_v)) = (rf.sp, call.sp_val) {
+                let v = state.get_val(sp_v)?;
+                state.set_reg(rf, sp_reg, v)?;
+            }
             return match call.target {
                 CallTarget::Direct(va) => Ok(StepOutcome::Stop(EvalStop::CallDirect(va))),
                 CallTarget::Indirect(t) => {

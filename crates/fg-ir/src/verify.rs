@@ -1171,7 +1171,22 @@ fn verify_inst(ctx: &VerifyCtx<'_>, vid: ValId, is_last: bool, errs: &mut Vec<Ve
                         format!("indirect call target has width {wt}, expected {ptr_width}"),
                     ));
                 }
-                if !arena.arg_range_valid(call.args) || !arena.arg_range_valid(call.rets) {
+                if let Some(sp_v) = call.sp_val
+                    && let Some(ws) = check_val(sp_v, errs)
+                    && ws != ptr_width
+                {
+                    errs.push(err(
+                        block,
+                        local_label,
+                        Some(vid),
+                        format!("call sp_val has width {ws}, expected {ptr_width}"),
+                    ));
+                }
+                if !arena.arg_range_valid(call.args)
+                    || !arena.arg_range_valid(call.rets)
+                    || !arena.storage_range_valid(call.arg_storages)
+                    || !arena.storage_range_valid(call.ret_storages)
+                {
                     errs.push(err(
                         block,
                         local_label,
@@ -1182,7 +1197,39 @@ fn verify_inst(ctx: &VerifyCtx<'_>, vid: ValId, is_last: bool, errs: &mut Vec<Ve
                     for &a in arena.args(call.args) {
                         check_val(a, errs);
                     }
-                    if ctx.is_ssa && ctx.tier == Some(Tier::Mir) {
+                    if !call.arg_storages.is_empty() {
+                        if call.arg_storages.len != call.args.len {
+                            errs.push(err(
+                                block,
+                                local_label,
+                                Some(vid),
+                                format!(
+                                    "call arg_storages length {} does not match args length {}",
+                                    call.arg_storages.len, call.args.len
+                                ),
+                            ));
+                        }
+                        for &s in arena.storages(call.arg_storages) {
+                            check_storage(s, errs);
+                        }
+                    }
+                    if !call.ret_storages.is_empty() {
+                        if call.ret_storages.len != call.rets.len {
+                            errs.push(err(
+                                block,
+                                local_label,
+                                Some(vid),
+                                format!(
+                                    "call ret_storages length {} does not match rets length {}",
+                                    call.ret_storages.len, call.rets.len
+                                ),
+                            ));
+                        }
+                        for &s in arena.storages(call.ret_storages) {
+                            check_storage(s, errs);
+                        }
+                    }
+                    if ctx.is_ssa {
                         for &r in arena.args(call.rets) {
                             check_val(r, errs);
                         }
