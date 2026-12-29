@@ -302,6 +302,9 @@ impl RegisterFile {
     /// Looks up metadata for `reg`.
     #[inline]
     pub fn info_of(&self, reg: Reg) -> Option<&'static RegInfo> {
+        if !self.slot_table.is_empty() {
+            return self.slot_of(reg).and_then(|s| self.regs.get(s));
+        }
         self.regs.iter().find(|r| r.reg == reg)
     }
 

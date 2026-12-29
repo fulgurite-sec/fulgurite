@@ -11,10 +11,17 @@
 
 #![forbid(unsafe_code)]
 
+mod lift;
+
+pub use lift::{
+    AF, CF, DF, OF, PF, SF, X86_32_CONVS, X86_32_REG_FILE, X86_64_CONVS, X86_64_REG_FILE,
+    X86_FLAGS, ZF,
+};
+
 use fg_core::{ArchId, Va};
 use fg_ir::{
-    Access, Addr, Arch, BinOp, Cond, DecodeError, Effect, Flags, Flow, Index, Insn, MemRef, Mode,
-    Reg, RegPart, Syntax, Token, TokenKind, Value,
+    Access, Addr, Arch, BinOp, CallingConvention, Cond, DecodeError, Effect, Flags, Flow, Index,
+    Insn, LirBuilder, MemRef, Mode, Reg, RegPart, RegisterFile, Syntax, Token, TokenKind, Value,
 };
 use iced_x86::{
     ConditionCode, Decoder, DecoderError, DecoderOptions, FlowControl, Formatter, FormatterOutput,
@@ -72,7 +79,22 @@ impl X86 {
         }
     }
 
-    /// Decodes into an iced instruction (shared by `decode` and `format`).
+    /// Decodes and lifts a contiguous block of x86/x86-64 bytes using a single
+    /// `iced_x86::Decoder` instance, returning the number of instructions lifted.
+    pub fn lift_bytes_into(
+        &self,
+        bytes: &[u8],
+        start_va: Va,
+        mode: Mode,
+        b: &mut LirBuilder,
+    ) -> usize {
+        let Some(bitness) = self.bitness(mode) else {
+            return 0;
+        };
+        lift::lift_bytes_into(self.id, bytes, start_va, bitness, b)
+    }
+
+    /// Decodes into an iced instruction (shared by `decode`, `format`, and `lift`).
     fn decode_raw(
         &self,
         bytes: &[u8],
@@ -218,6 +240,31 @@ impl Arch for X86 {
                 || format!("r{}.{}", r.reg.0, r.bits),
                 |x| format!("{x:?}").to_lowercase(),
             )
+    }
+
+    fn registers(&self) -> &'static RegisterFile {
+        if self.id == ArchId::X86_64 {
+            &lift::X86_64_REG_FILE
+        } else {
+            &lift::X86_32_REG_FILE
+        }
+    }
+
+    fn calling_conventions(&self) -> &'static [CallingConvention] {
+        if self.id == ArchId::X86_64 {
+            lift::X86_64_CONVS
+        } else {
+            lift::X86_32_CONVS
+        }
+    }
+
+    fn lift(&self, insn: &Insn, b: &mut LirBuilder) -> bool {
+        let Ok((instr, bitness)) = self.decode_raw(insn.bytes.as_slice(), insn.va, insn.mode)
+        else {
+            return false;
+        };
+        b.set_va(insn.va);
+        lift::lift_instr(self.id, &instr, bitness, b)
     }
 }
 

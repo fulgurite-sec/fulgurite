@@ -21,6 +21,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+fg-arch-x86 = { path = "../crates/fg-arch-x86" }
+fg-core = { path = "../crates/fg-core" }
+fg-ir = { path = "../crates/fg-ir" }
 fg-loader = { path = "../crates/fg-loader" }
 fg-service = { path = "../crates/fg-service" }
 
@@ -48,6 +51,13 @@ bench = false
 [[bin]]
 name = "xrefs"
 path = "fuzz_targets/xrefs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lift"
+path = "fuzz_targets/lift.rs"
 test = false
 doc = false
 bench = false
