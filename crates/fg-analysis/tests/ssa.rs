@@ -113,6 +113,103 @@ int main(void) {
 }
 "#;
 
+const AARCH64_C_FIXTURE: &str = r#"
+typedef unsigned long uint64_t;
+typedef unsigned int uint32_t;
+typedef unsigned short uint16_t;
+typedef unsigned char uint8_t;
+
+__attribute__((noinline, noreturn))
+void abort(void) {
+    __builtin_trap();
+}
+
+__attribute__((noinline))
+uint64_t arith_loop(uint64_t n, uint64_t a) {
+    uint64_t acc = a;
+    for (uint64_t i = 0; i < n; i++) {
+        acc = (acc * 33u) ^ (i + 7u);
+        if ((i & 3u) == 0u) {
+            acc += (i << 2);
+        }
+    }
+    return acc;
+}
+
+__attribute__((noinline))
+uint64_t switch_table(uint64_t x) {
+    switch (x & 7u) {
+        case 0: return 0x101u;
+        case 1: return 0x203u;
+        case 2: return 0x407u;
+        case 3: return 0x80fu;
+        case 4: return 0x101fu;
+        case 5: return 0x203fu;
+        case 6: return 0x407fu;
+        default: return 0x80ffu;
+    }
+}
+
+__attribute__((noinline))
+uint64_t irred_loop(uint64_t a, uint64_t b, uint64_t flag) {
+    uint64_t x = a;
+    if (flag & 1u) {
+        goto L2;
+    }
+L1:
+    x = x + 3u;
+    if (b == 0u) {
+        return x;
+    }
+    b--;
+L2:
+    x = x ^ 0x55u;
+    if (b == 0u) {
+        return x;
+    }
+    b--;
+    if (x & 1u) {
+        goto L1;
+    }
+    return x + b;
+}
+
+__attribute__((noinline))
+double fp_math(double x, double y) {
+    double s = x + y;
+    double p = s * 1.5;
+    if (p > 10.0) {
+        return p - x;
+    }
+    return p + y;
+}
+
+__attribute__((noinline))
+uint32_t bitfield_mix(uint32_t x, uint32_t y) {
+    uint32_t t = ((x << 5) | (x >> 27)) ^ (y & 0x00ffu);
+    t += (uint32_t)((uint8_t)x);
+    t ^= (uint32_t)((uint16_t)(y >> 8));
+    return t;
+}
+
+__attribute__((noinline))
+uint64_t caller_with_noret(int x) {
+    if (x < 0) {
+        abort();
+    }
+    return arith_loop((uint64_t)x, 19u);
+}
+
+int main(void) {
+    return (int)(arith_loop(4, 1) + switch_table(3) + irred_loop(1, 3, 0)
+        + (uint64_t)fp_math(2.0, 5.0) + bitfield_mix(9, 12) + caller_with_noret(2));
+}
+
+int _start(void) {
+    return main();
+}
+"#;
+
 fn find_reg(arch: &dyn Arch, name: &str) -> Reg {
     arch.registers()
         .regs
@@ -137,6 +234,73 @@ fn compile_fixture(compiler: &str, out_name: &str, flags: &[&str]) -> Vec<u8> {
         .status()
         .unwrap_or_else(|e| panic!("failed to run {compiler}: {e}"));
     assert!(status.success(), "{compiler} failed for {out_name}");
+    let bytes = std::fs::read(&bin).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    bytes
+}
+
+fn find_lld() -> (PathBuf, bool) {
+    if Command::new("ld.lld")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return (PathBuf::from("ld.lld"), false);
+    }
+    let out = Command::new("rustc")
+        .arg("--print")
+        .arg("sysroot")
+        .output()
+        .expect("rustc --print sysroot");
+    assert!(out.status.success(), "rustc --print sysroot failed");
+    let sysroot = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
+    let lld = std::fs::read_dir(sysroot.join("lib/rustlib"))
+        .expect("read rustlib")
+        .filter_map(|e| e.ok())
+        .map(|d| d.path().join("bin/rust-lld"))
+        .find(|p| p.exists())
+        .expect("neither ld.lld nor rust-lld found");
+    (lld, true)
+}
+
+fn compile_aarch64_fixture(out_name: &str) -> Vec<u8> {
+    let dir = std::env::temp_dir().join(format!("fg_ssa_test_{}_{out_name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("fixture.c");
+    let obj = dir.join("fixture.o");
+    let bin = dir.join(out_name);
+    std::fs::write(&src, AARCH64_C_FIXTURE).unwrap();
+
+    let cc_status = Command::new("clang")
+        .args([
+            "--target=aarch64-linux-gnu",
+            "-O2",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-fno-stack-protector",
+            "-nostdlib",
+            "-c",
+        ])
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .status()
+        .unwrap_or_else(|e| panic!("failed to run clang for {out_name}: {e}"));
+    assert!(cc_status.success(), "clang failed for {out_name}");
+
+    let (lld, is_rust_lld) = find_lld();
+    let mut link = Command::new(&lld);
+    if is_rust_lld {
+        link.args(["-flavor", "gnu"]);
+    }
+    let ld_status = link
+        .args(["-e", "_start", "-o"])
+        .arg(&bin)
+        .arg(&obj)
+        .status()
+        .unwrap_or_else(|e| panic!("failed to run {} for {out_name}: {e}", lld.display()));
+    assert!(ld_status.success(), "lld failed for {out_name}");
+
     let bytes = std::fs::read(&bin).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     bytes
@@ -824,11 +988,7 @@ fn compiled_binaries_ssa_and_concrete_equivalence() {
         "ssa_x64_o2",
         &["-O2", "-fno-stack-protector", "-no-pie"],
     );
-    let aa64_o2 = compile_fixture(
-        "aarch64-linux-gnu-gcc",
-        "ssa_aa64_o2",
-        &["-O2", "-fno-stack-protector", "-no-pie"],
-    );
+    let aa64_o2 = compile_aarch64_fixture("ssa_aa64_o2");
     let pe64_o2 = compile_fixture(
         "x86_64-w64-mingw32-gcc",
         "ssa_pe64_o2.exe",
