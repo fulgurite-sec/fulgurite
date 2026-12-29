@@ -3,19 +3,46 @@
 
 //! Fulgurite's intermediate representation.
 //!
-//! Today this crate holds the architecture-neutral view of a decoded machine
-//! instruction ([`Insn`]) and the [`Arch`] trait that every architecture module
-//! implements. Everything above the decoders (CFG recovery, the listing, the CLI)
-//! works with these types only, so adding an architecture never touches them.
-//! The lifted IR tiers (LIR, MIR, HIR) join this crate in M2, together with the
-//! `lift` method of [`Arch`].
+//! This crate holds the architecture-neutral instruction model ([`Insn`]), the
+//! [`Arch`] trait every decoder and lifter implements, and the M2 IR stack:
+//! compact Struct-of-Arrays arenas, shared bit-precise integer and IEEE-754
+//! scalar FP ops, typed [`LirFunction`] and [`MirFunction`] containers,
+//! provenance/explain-log plumbing, a structural verifier, a deterministic
+//! formatter, and a pure-Rust concrete evaluator ([`eval`]).
 
 pub mod arch;
+pub mod arena;
 pub mod effect;
+pub mod eval;
+pub mod format;
 pub mod insn;
+pub mod lir;
+pub mod mir;
+pub mod op;
+pub mod pass;
+pub mod storage;
 pub mod token;
+pub mod verify;
 
 pub use arch::Arch;
+pub use arena::{Inst, IrArena, IrBlock, IrFunction, Origin, StackSlotInfo};
 pub use effect::{Addr, BinOp, Cond, Effect, Flags, Index, Reg, RegPart, Value};
+pub use eval::{
+    EvalError, EvalState, EvalStop, EvalVal, PagedMemory, eval_function, eval_lifted_insn,
+};
+pub use format::{FormatOptions, format_function, format_lifted_insn};
 pub use insn::{Access, DecodeError, Flow, Insn, InsnBytes, MemRef, Mode};
+pub use lir::{LiftedInsn, LirBuilder, LirFunction, MicroBlock};
+pub use mir::MirFunction;
+pub use op::{
+    ArgRange, BlockId, BranchData, BranchId, CallData, CallId, CallTarget, ConstId, FpCmpKind,
+    FpCvtMode, FpMinMax, FpNaNPolicy, FpRound, IntrinsicData, IntrinsicId, JumpTarget, LocalLabel,
+    Op, StorageRange, TrapKind, VaSpan, ValId,
+};
+pub use pass::{ExplainEntry, ExplainLog, IrPass, PassId, PassIdx, PassResult, Tier};
+pub use storage::{
+    AddrSpace, CallingConvention, FlagId, FlagInfo, FlagMask, NO_SLOT, RegClass, RegInfo,
+    RegisterFile, StackCleanup, StackSlotId, Storage, TempId, Width,
+};
 pub use token::{Syntax, Token, TokenKind, tokens_text};
+pub use verify::{VerifyError, verify_function, verify_lifted_insn};
