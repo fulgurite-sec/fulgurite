@@ -1341,3 +1341,284 @@ fn high_priority_audit_regressions() {
     construct_ssa(&mut fb_ssa, rf, &SsaOptions::default(), &mut flog);
     verify_ssa(&fb_ssa).expect("fallback conditional branch SSA verifies");
 }
+
+#[test]
+fn barrier_restore_to_entry_param_keeps_writes() {
+    let rf = X86_64.registers();
+    let rdi = find_reg(&X86_64, "rdi");
+    let r12 = find_reg(&X86_64, "r12");
+    let conv = &X86_64_CONVS[0];
+
+    let is_param_rdi = |ir: &fg_ir::IrFunction, vid: fg_ir::ValId| -> bool {
+        matches!(
+            ir.arena.inst(vid).map(|i| i.op),
+            Some(Op::Param {
+                storage: Some(Storage::Reg(r)),
+                ..
+            }) if r == rdi
+        )
+    };
+
+    let cluster_writes_matching = |ir: &fg_ir::IrFunction,
+                                   barrier_pos: usize,
+                                   dst_reg: Reg,
+                                   pred: &dyn Fn(&fg_ir::IrFunction, fg_ir::ValId) -> bool|
+     -> bool {
+        let insts = &ir.blocks[0].insts;
+        let mut p = barrier_pos;
+        while p > 0 {
+            p -= 1;
+            let vid = insts[p];
+            match ir.arena.inst(vid).map(|i| i.op) {
+                Some(Op::Write {
+                    dst: Storage::Reg(r),
+                    val,
+                }) => {
+                    if r == dst_reg && pred(ir, val) {
+                        return true;
+                    }
+                }
+                _ => break,
+            }
+        }
+        false
+    };
+
+    let is_post_call_read_r12 = |ir: &fg_ir::IrFunction, vid: fg_ir::ValId| -> bool {
+        matches!(
+            ir.arena.inst(vid).map(|i| i.op),
+            Some(Op::Read(Storage::Reg(r))) if r == r12
+        )
+    };
+
+    // (a) Call barrier restore: r12 = rdi; rdi = 1; call 0x7000; rdi = r12; call 0x8000; rdi = r12; ret
+    let build_call_restore = || {
+        let mut ir = LirFunction::new(Va(0x9000), Width::W64, Endian::Little).into_ir();
+        let pass = ir.arena.intern_pass(PassId::LIFT);
+        let orig = Origin {
+            insns: VaSpan::One(Va(0x9000)),
+            pass,
+            rewrite_of: None,
+        };
+        let bb0 = ir.push_block(Some(Va(0x9000)), vec![]);
+        let rd_rdi = ir.arena.push(Op::Read(Storage::Reg(rdi)), Width::W64, orig);
+        let wr_r12 = ir.arena.push(
+            Op::Write {
+                dst: Storage::Reg(r12),
+                val: rd_rdi,
+            },
+            Width::VOID,
+            orig,
+        );
+        let c1 = ir.arena.push(Op::Const(1), Width::W64, orig);
+        let wr_rdi_1 = ir.arena.push(
+            Op::Write {
+                dst: Storage::Reg(rdi),
+                val: c1,
+            },
+            Width::VOID,
+            orig,
+        );
+        let cid1 = ir.arena.push_call(fg_ir::CallData {
+            target: fg_ir::CallTarget::Direct(Va(0x7000)),
+            args: fg_ir::ArgRange::EMPTY,
+            rets: fg_ir::ArgRange::EMPTY,
+            conv: Some(conv.name),
+        });
+        let call1 = ir.arena.push(Op::Call(cid1), Width::VOID, orig);
+        let rd_r12_a = ir.arena.push(Op::Read(Storage::Reg(r12)), Width::W64, orig);
+        let wr_rdi_a = ir.arena.push(
+            Op::Write {
+                dst: Storage::Reg(rdi),
+                val: rd_r12_a,
+            },
+            Width::VOID,
+            orig,
+        );
+        let cid2 = ir.arena.push_call(fg_ir::CallData {
+            target: fg_ir::CallTarget::Direct(Va(0x8000)),
+            args: fg_ir::ArgRange::EMPTY,
+            rets: fg_ir::ArgRange::EMPTY,
+            conv: Some(conv.name),
+        });
+        let call2 = ir.arena.push(Op::Call(cid2), Width::VOID, orig);
+        let rd_r12_b = ir.arena.push(Op::Read(Storage::Reg(r12)), Width::W64, orig);
+        let wr_rdi_b = ir.arena.push(
+            Op::Write {
+                dst: Storage::Reg(rdi),
+                val: rd_r12_b,
+            },
+            Width::VOID,
+            orig,
+        );
+        let ret = ir.arena.push(Op::Ret, Width::VOID, orig);
+        ir.blocks[bb0.0 as usize].insts.extend([
+            rd_rdi, wr_r12, c1, wr_rdi_1, call1, rd_r12_a, wr_rdi_a, call2, rd_r12_b, wr_rdi_b, ret,
+        ]);
+        ir
+    };
+
+    // Under Abi, callee-saved r12 preserves Param(rdi) across call 0x7000, so call 0x8000 must
+    // receive Write(rdi, Param(rdi)). Under Conservative, call 0x7000 clobbers all regs (including
+    // r12), so call 0x7000 must receive Write(r12, Param(rdi)), and call 0x8000 + ret must receive
+    // Write(rdi, Read(r12)).
+    for (label, opts, is_conservative) in [
+        (
+            "abi",
+            SsaOptions {
+                call_effect: CallEffect::Abi(conv),
+                exit_live_out: ExitLiveOut::Abi(conv),
+                compact_arena: true,
+            },
+            false,
+        ),
+        (
+            "conservative",
+            SsaOptions {
+                call_effect: CallEffect::Conservative,
+                exit_live_out: ExitLiveOut::ModifiedRegs,
+                compact_arena: true,
+            },
+            true,
+        ),
+    ] {
+        let mut ir = build_call_restore();
+        let mut log = ExplainLog::disabled();
+        construct_ssa(&mut ir, rf, &opts, &mut log);
+        verify_ssa(&ir).unwrap_or_else(|e| panic!("{label}: verify_ssa failed: {e:?}"));
+
+        assert!(
+            ir.blocks[0].insts.iter().any(|&v| is_param_rdi(&ir, v)),
+            "{label}: Param(rdi) must survive dead-value sweep"
+        );
+        let call1_pos = ir.blocks[0]
+            .insts
+            .iter()
+            .position(|&v| {
+                matches!(
+                    ir.arena.inst(v).map(|i| i.op),
+                    Some(Op::Call(id))
+                        if matches!(
+                            ir.arena.call(id).map(|c| c.target),
+                            Some(fg_ir::CallTarget::Direct(Va(0x7000)))
+                        )
+                )
+            })
+            .expect("first call 0x7000 present");
+        let call2_pos = ir.blocks[0]
+            .insts
+            .iter()
+            .position(|&v| {
+                matches!(
+                    ir.arena.inst(v).map(|i| i.op),
+                    Some(Op::Call(id))
+                        if matches!(
+                            ir.arena.call(id).map(|c| c.target),
+                            Some(fg_ir::CallTarget::Direct(Va(0x8000)))
+                        )
+                )
+            })
+            .expect("second call 0x8000 present");
+        if is_conservative {
+            assert!(
+                cluster_writes_matching(&ir, call1_pos, r12, &is_param_rdi),
+                "{label}: Write(r12, Param(rdi)) must be emitted before call 0x7000"
+            );
+            assert!(
+                cluster_writes_matching(&ir, call2_pos, rdi, &is_post_call_read_r12),
+                "{label}: Write(rdi, Read(r12)) must be emitted before call 0x8000"
+            );
+            let ret_pos = ir.blocks[0]
+                .insts
+                .iter()
+                .position(|&v| matches!(ir.arena.inst(v).map(|i| i.op), Some(Op::Ret)))
+                .expect("ret present");
+            assert!(
+                cluster_writes_matching(&ir, ret_pos, rdi, &is_post_call_read_r12),
+                "{label}: Write(rdi, Read(r12)) must be emitted before ret"
+            );
+        } else {
+            assert!(
+                cluster_writes_matching(&ir, call2_pos, rdi, &is_param_rdi),
+                "{label}: Write(rdi, Param(rdi)) must be emitted before call 0x8000"
+            );
+        }
+    }
+
+    // (b) Intrinsic barrier restore: r12 = rdi; rdi = 1; intrinsic(uses=[rdi], defs=[rdi]); rdi = r12; ret
+    let mut intr_ir = LirFunction::new(Va(0xA000), Width::W64, Endian::Little).into_ir();
+    let pass = intr_ir.arena.intern_pass(PassId::LIFT);
+    let orig = Origin {
+        insns: VaSpan::One(Va(0xA000)),
+        pass,
+        rewrite_of: None,
+    };
+    let bb0 = intr_ir.push_block(Some(Va(0xA000)), vec![]);
+    let rd_rdi = intr_ir
+        .arena
+        .push(Op::Read(Storage::Reg(rdi)), Width::W64, orig);
+    let wr_r12 = intr_ir.arena.push(
+        Op::Write {
+            dst: Storage::Reg(r12),
+            val: rd_rdi,
+        },
+        Width::VOID,
+        orig,
+    );
+    let c1 = intr_ir.arena.push(Op::Const(1), Width::W64, orig);
+    let wr_rdi_1 = intr_ir.arena.push(
+        Op::Write {
+            dst: Storage::Reg(rdi),
+            val: c1,
+        },
+        Width::VOID,
+        orig,
+    );
+    let uses = intr_ir.arena.push_storages(&[Storage::Reg(rdi)]);
+    let defs = intr_ir.arena.push_storages(&[Storage::Reg(rdi)]);
+    let iid = intr_ir.arena.push_intrinsic(fg_ir::IntrinsicData {
+        name: "restore_intr".into(),
+        args: fg_ir::ArgRange::EMPTY,
+        defs,
+        uses,
+        reads_mem: false,
+        writes_mem: false,
+        may_trap: false,
+    });
+    let intr = intr_ir.arena.push(Op::Intrinsic(iid), Width::VOID, orig);
+    let rd_r12 = intr_ir
+        .arena
+        .push(Op::Read(Storage::Reg(r12)), Width::W64, orig);
+    let wr_rdi_2 = intr_ir.arena.push(
+        Op::Write {
+            dst: Storage::Reg(rdi),
+            val: rd_r12,
+        },
+        Width::VOID,
+        orig,
+    );
+    let ret = intr_ir.arena.push(Op::Ret, Width::VOID, orig);
+    intr_ir.blocks[bb0.0 as usize]
+        .insts
+        .extend([rd_rdi, wr_r12, c1, wr_rdi_1, intr, rd_r12, wr_rdi_2, ret]);
+
+    let mut ilog = ExplainLog::disabled();
+    construct_ssa(&mut intr_ir, rf, &SsaOptions::default(), &mut ilog);
+    verify_ssa(&intr_ir).expect("intrinsic restore SSA verifies");
+    assert!(
+        intr_ir.blocks[0]
+            .insts
+            .iter()
+            .any(|&v| is_param_rdi(&intr_ir, v)),
+        "intrinsic: Param(rdi) must survive dead-value sweep"
+    );
+    let ret_pos = intr_ir.blocks[0]
+        .insts
+        .iter()
+        .position(|&v| matches!(intr_ir.arena.inst(v).map(|i| i.op), Some(Op::Ret)))
+        .expect("ret present");
+    assert!(
+        cluster_writes_matching(&intr_ir, ret_pos, rdi, &is_param_rdi),
+        "intrinsic: Write(rdi, Param(rdi)) must be emitted before ret"
+    );
+}

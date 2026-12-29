@@ -150,6 +150,7 @@ struct SsaBuilder<'a> {
     other_to_var: BTreeMap<Storage, usize>,
     var_width: Vec<Width>,
     written_regs: Vec<usize>,
+    has_barriers: bool,
     current_def: DefTable,
     sealed: Vec<bool>,
     incomplete_phis: Vec<Vec<(usize, ValId)>>,
@@ -537,9 +538,6 @@ impl<'a> SsaBuilder<'a> {
                 continue;
             }
             let val = self.read_variable(var, bb, log);
-            if self.entry_params[var] == Some(val) {
-                continue;
-            }
             let dst = self.active[var];
             self.push_body(bb, Op::Write { dst, val }, Width::VOID, orig);
         }
@@ -578,7 +576,7 @@ impl<'a> SsaBuilder<'a> {
                 continue;
             }
             let val = self.read_variable(var, bb, log);
-            if self.entry_params[var] == Some(val) {
+            if !self.has_barriers && self.entry_params[var] == Some(val) {
                 continue;
             }
             let dst = self.active[var];
@@ -800,6 +798,7 @@ pub fn construct_ssa(
     let mut active_set: BTreeSet<Storage> = BTreeSet::new();
     let mut written_set: BTreeSet<Storage> = BTreeSet::new();
     let mut observed_width: BTreeMap<Storage, Width> = BTreeMap::new();
+    let mut has_barriers = false;
     for block in &ir.blocks {
         for &vid in &block.insts {
             let Some(inst) = ir.arena.inst(vid) else {
@@ -818,7 +817,11 @@ pub fn construct_ssa(
                     let vw = ir.arena.inst(val).map_or(Width::W64, |i| i.width);
                     observed_width.entry(dst).or_insert(vw);
                 }
+                Op::Call(_) => {
+                    has_barriers = true;
+                }
                 Op::Intrinsic(id) => {
+                    has_barriers = true;
                     if let Some(intr) = ir.arena.intrinsic(id) {
                         for &s in ir.arena.storages(intr.defs) {
                             active_set.insert(s);
@@ -922,6 +925,7 @@ pub fn construct_ssa(
         other_to_var,
         var_width,
         written_regs,
+        has_barriers,
         current_def: DefTable::new(num_blocks, var_count),
         sealed,
         incomplete_phis: vec![Vec::new(); num_blocks],
@@ -1007,14 +1011,7 @@ pub fn construct_ssa(
                             && let Some(var) = builder.var_of(s)
                         {
                             let val = builder.read_variable(var, bb, log);
-                            if builder.entry_params[var] != Some(val) {
-                                builder.push_body(
-                                    bb,
-                                    Op::Write { dst: s, val },
-                                    Width::VOID,
-                                    origin,
-                                );
-                            }
+                            builder.push_body(bb, Op::Write { dst: s, val }, Width::VOID, origin);
                         }
                     }
                     builder.block_body[bb].push(vid);
