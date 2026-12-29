@@ -407,6 +407,8 @@ pub enum Op {
     FDiv(ValId, ValId, FpNaNPolicy),
     /// Scalar floating-point square root.
     FSqrt(ValId, FpNaNPolicy),
+    /// Scalar floating-point round to integral float value under `round` and `policy`.
+    FRound(ValId, FpRound, FpNaNPolicy),
     /// Scalar floating-point sign flip (exact bit xor of sign bit).
     FNeg(ValId),
     /// Scalar floating-point absolute value (exact bit clear of sign bit).
@@ -571,6 +573,7 @@ impl Op {
             | Op::Trunc(a)
             | Op::Extract { src: a, .. }
             | Op::FSqrt(a, _)
+            | Op::FRound(a, _, _)
             | Op::FNeg(a)
             | Op::FAbs(a)
             | Op::FCvtFloat(a, _)

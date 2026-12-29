@@ -964,6 +964,7 @@ fn eval_inst(
             eval_fp_bin(state.get_val(a)?, state.get_val(b)?, w, policy, FpBin::Div)
         }
         Op::FSqrt(a, policy) => eval_fp_sqrt(state.get_val(a)?, w, policy),
+        Op::FRound(a, round, policy) => eval_fp_round(state.get_val(a)?, w, round, policy),
         Op::FNeg(a) => {
             let va = state.get_val(a)?;
             if !va.is_defined() {
@@ -1827,6 +1828,16 @@ fn eval_fcvt_int_to_float(src: EvalVal, signed: bool, dst: Width) -> Result<Eval
     }
 }
 
+fn round_f32(v: f32, round: FpRound) -> f32 {
+    match round {
+        FpRound::NearestEven => v.round_ties_even(),
+        FpRound::TowardZero => v.trunc(),
+        FpRound::Floor => v.floor(),
+        FpRound::Ceil => v.ceil(),
+        FpRound::NearestAway => v.round(),
+    }
+}
+
 fn round_f64(v: f64, round: FpRound) -> f64 {
     match round {
         FpRound::NearestEven => v.round_ties_even(),
@@ -1834,6 +1845,41 @@ fn round_f64(v: f64, round: FpRound) -> f64 {
         FpRound::Floor => v.floor(),
         FpRound::Ceil => v.ceil(),
         FpRound::NearestAway => v.round(),
+    }
+}
+
+fn eval_fp_round(a: EvalVal, w: Width, round: FpRound, policy: FpNaNPolicy) -> EvalVal {
+    if !a.is_defined() {
+        return EvalVal::undefined(w);
+    }
+    match w {
+        Width::W32 => {
+            let ab = a.bits as u32;
+            if is_nan_f32(ab) {
+                return EvalVal::defined(Width::W32, u128::from(ab | F32_QUIET_BIT));
+            }
+            let fr = round_f32(f32::from_bits(ab), round);
+            let rb = if is_nan_f32(fr.to_bits()) {
+                canon_nan_f32(policy)
+            } else {
+                fr.to_bits()
+            };
+            EvalVal::defined(Width::W32, u128::from(rb))
+        }
+        Width::W64 => {
+            let ab = a.bits as u64;
+            if is_nan_f64(ab) {
+                return EvalVal::defined(Width::W64, u128::from(ab | F64_QUIET_BIT));
+            }
+            let fr = round_f64(f64::from_bits(ab), round);
+            let rb = if is_nan_f64(fr.to_bits()) {
+                canon_nan_f64(policy)
+            } else {
+                fr.to_bits()
+            };
+            EvalVal::defined(Width::W64, u128::from(rb))
+        }
+        _ => EvalVal::undefined(w),
     }
 }
 

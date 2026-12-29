@@ -426,6 +426,9 @@ fn format_op(
         Op::FMul(a, b, p) => format!("fmul.{}{ws} {}, {}", fmt_nan_policy(p), v(a), v(b)),
         Op::FDiv(a, b, p) => format!("fdiv.{}{ws} {}, {}", fmt_nan_policy(p), v(a), v(b)),
         Op::FSqrt(a, p) => format!("fsqrt.{}{ws} {}", fmt_nan_policy(p), v(a)),
+        Op::FRound(a, r, p) => {
+            format!("fround.{}.{}{ws} {}", fmt_round(r), fmt_nan_policy(p), v(a))
+        }
         Op::FNeg(a) => format!("fneg{ws} {}", v(a)),
         Op::FAbs(a) => format!("fabs{ws} {}", v(a)),
         Op::FMAdd { args, policy } => {

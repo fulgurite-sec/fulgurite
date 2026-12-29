@@ -553,6 +553,12 @@ impl LirBuilder {
         self.emit(Op::FSqrt(a, policy), w)
     }
 
+    /// Scalar floating-point round to an integral floating-point value.
+    pub fn fround(&mut self, a: ValId, round: FpRound, policy: FpNaNPolicy) -> ValId {
+        let w = self.width_of(a);
+        self.emit(Op::FRound(a, round, policy), w)
+    }
+
     /// Scalar floating-point negation.
     pub fn fneg(&mut self, a: ValId) -> ValId {
         let w = self.width_of(a);
