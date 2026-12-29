@@ -1157,6 +1157,13 @@ fn slot_table_o1_lookup_and_verifier_flag_pass_entry_phi() {
     assert_eq!(SPARSE_RF.slot_of(Reg(2)), Some(1));
     assert_eq!(SPARSE_RF.slot_of(Reg(0)), None);
     assert_eq!(SPARSE_RF.slot_of(Reg(99)), None);
+    assert_eq!(SPARSE_RF.info_of(Reg(5)).map(|r| r.name), Some("r5"));
+    assert_eq!(SPARSE_RF.info_of(Reg(2)).map(|r| r.name), Some("r2"));
+    assert_eq!(SPARSE_RF.info_of(Reg(0)), None);
+    assert_eq!(SPARSE_RF.info_of(Reg(99)), None);
+    assert_eq!(SPARSE_RF.reg_name(Reg(5)), Some("r5"));
+    assert_eq!(SPARSE_RF.reg_name(Reg(2)), Some("r2"));
+    assert_eq!(SPARSE_RF.reg_name(Reg(0)), None);
 
     // Verifier rejects empty Phi in entry block, non-i1 flag read/write, and bad PassIdx.
     let mut mir = MirFunction::new(Va(0xC000), Width::W64, Endian::Little, true);
