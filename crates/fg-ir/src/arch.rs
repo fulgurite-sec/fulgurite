@@ -92,4 +92,39 @@ pub trait Arch: Send + Sync {
     fn lift(&self, _insn: &Insn, _b: &mut LirBuilder) -> bool {
         false
     }
+
+    /// Lifts up to `max_insns` contiguous instructions from `bytes` starting at
+    /// `start_va` into `b`, returning `(insns_lifted, bytes_consumed)`.
+    ///
+    /// Stops on decode error, an unlifted instruction, or as soon as the
+    /// current micro-block is terminated. Architectures with fast batch
+    /// decoders can override this to skip per-instruction `Insn` creation.
+    fn lift_block(
+        &self,
+        bytes: &[u8],
+        start_va: Va,
+        mode: Mode,
+        max_insns: u32,
+        b: &mut LirBuilder,
+    ) -> (u32, usize) {
+        let mut off = 0usize;
+        let mut count = 0u32;
+        while count < max_insns && off < bytes.len() {
+            let va = Va(start_va.0.wrapping_add(off as u64));
+            let Ok(insn) = self.decode(&bytes[off..], va, mode) else {
+                break;
+            };
+            let len = insn.bytes.as_slice().len();
+            b.set_va(va);
+            if !self.lift(&insn, b) {
+                break;
+            }
+            off += len;
+            count += 1;
+            if b.current_block_is_terminated() {
+                break;
+            }
+        }
+        (count, off)
+    }
 }

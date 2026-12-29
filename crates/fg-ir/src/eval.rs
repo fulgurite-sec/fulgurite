@@ -1083,6 +1083,20 @@ fn eval_inst(
                 br.fallthrough
             }));
         }
+        Op::Switch(id) => {
+            let sw = arena
+                .switch(id)
+                .ok_or_else(|| EvalError::InvalidIr(format!("switch {} missing", id.0)))?;
+            let addr = state
+                .get_val(sw.target)?
+                .as_u64()
+                .ok_or(EvalError::UndefinedMemoryAddr)?;
+            let cases = arena.switch_cases(sw.cases);
+            if let Ok(idx) = cases.binary_search_by_key(&Va(addr), |c| c.va) {
+                return Ok(StepOutcome::Target(JumpTarget::Block(cases[idx].block)));
+            }
+            return Ok(StepOutcome::Stop(EvalStop::IndirectJump(addr)));
+        }
         Op::Ret => return Ok(StepOutcome::Stop(EvalStop::Ret)),
     };
     state.set_val(vid, res);

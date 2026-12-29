@@ -1311,3 +1311,300 @@ fn fround_all_modes_edges_verifier_and_format() {
         );
     }
 }
+
+#[test]
+fn switch_compact_noreturn_and_verify_ssa() {
+    use fg_ir::{SwitchCase, verify_ssa};
+
+    let mut lir = LirFunction::new_ssa(Va(0xD000), Width::W64, Endian::Little);
+    let ir = lir.as_ir_mut();
+    let pass = ir.arena.intern_pass(PassId::LIFT);
+    let orig = Origin {
+        insns: VaSpan::One(Va(0xD000)),
+        pass,
+        rewrite_of: None,
+    };
+
+    let bb0 = ir.push_block(Some(Va(0xD000)), vec![]);
+    let bb1 = ir.push_block(Some(Va(0xD010)), vec![bb0]);
+    let bb2 = ir.push_block(Some(Va(0xD020)), vec![bb0]);
+    let bb3 = ir.push_block(Some(Va(0xD030)), vec![bb1, bb2]);
+
+    let p0 = ir.arena.push(
+        Op::Param {
+            index: 0,
+            storage: Some(Storage::Reg(RAX)),
+        },
+        Width::W64,
+        orig,
+    );
+    // Dead node in arena that compaction must drop.
+    let _dead = ir.arena.push(Op::Const(999), Width::W64, orig);
+    let cases = ir.arena.push_switch_cases(&[
+        SwitchCase {
+            va: Va(0xD010),
+            block: bb1,
+        },
+        SwitchCase {
+            va: Va(0xD020),
+            block: bb2,
+        },
+    ]);
+    let sw_id = ir
+        .arena
+        .push_switch(fg_ir::SwitchData { target: p0, cases });
+    let sw = ir.arena.push(Op::Switch(sw_id), Width::VOID, orig);
+    ir.blocks[bb0.0 as usize].insts.extend([p0, sw]);
+
+    let c1 = ir.arena.push(Op::Const(11), Width::W64, orig);
+    let j1 = ir
+        .arena
+        .push(Op::Jump(JumpTarget::Block(bb3)), Width::VOID, orig);
+    ir.blocks[bb1.0 as usize].insts.extend([c1, j1]);
+
+    let c2 = ir.arena.push(Op::Const(22), Width::W64, orig);
+    let j2 = ir
+        .arena
+        .push(Op::Jump(JumpTarget::Block(bb3)), Width::VOID, orig);
+    ir.blocks[bb2.0 as usize].insts.extend([c2, j2]);
+
+    let phi_args = ir.arena.push_args(&[c1, c2]);
+    let phi = ir.arena.push(Op::Phi(phi_args), Width::W64, orig);
+    let wr = ir.arena.push(
+        Op::Write {
+            dst: Storage::Reg(RBX),
+            val: phi,
+        },
+        Width::VOID,
+        orig,
+    );
+    let ret = ir.arena.push(Op::Ret, Width::VOID, orig);
+    ir.blocks[bb3.0 as usize].insts.extend([phi, wr, ret]);
+
+    assert_eq!(ir.compact(), 1);
+    verify_ssa(ir).expect("compacted SSA LIR with Switch must verify");
+
+    let txt = format_function(ir, &TEST_RF, &FormatOptions::default());
+    assert!(txt.contains("switch v0 [0xd010 -> bb1, 0xd020 -> bb2]"));
+
+    let mut s = EvalState::new(&TEST_RF);
+    s.set_reg(&TEST_RF, RAX, EvalVal::defined(Width::W64, 0xD020))
+        .unwrap();
+    assert_eq!(eval_function(ir, &TEST_RF, &mut s).unwrap(), EvalStop::Ret);
+    assert_eq!(s.get_reg(&TEST_RF, RBX).unwrap().as_u64(), Some(22));
+
+    let mut s_miss = EvalState::new(&TEST_RF);
+    s_miss
+        .set_reg(&TEST_RF, RAX, EvalVal::defined(Width::W64, 0xDEAD))
+        .unwrap();
+    assert_eq!(
+        eval_function(ir, &TEST_RF, &mut s_miss).unwrap(),
+        EvalStop::IndirectJump(0xDEAD)
+    );
+
+    // TrapKind::NoReturn formatting & evaluation.
+    let mut nr = LirFunction::new_ssa(Va(0xE000), Width::W64, Endian::Little);
+    let nr_ir = nr.as_ir_mut();
+    let np = nr_ir.arena.intern_pass(PassId::LIFT);
+    let no = Origin {
+        insns: VaSpan::One(Va(0xE000)),
+        pass: np,
+        rewrite_of: None,
+    };
+    let nbb = nr_ir.push_block(Some(Va(0xE000)), vec![]);
+    let trap = nr_ir
+        .arena
+        .push(Op::Trap(TrapKind::NoReturn), Width::VOID, no);
+    nr_ir.blocks[nbb.0 as usize].insts.push(trap);
+    verify_ssa(nr_ir).expect("noreturn trap SSA verifies");
+    assert!(format_function(nr_ir, &TEST_RF, &FormatOptions::default()).contains("trap no_return"));
+    let mut ns = EvalState::new(&TEST_RF);
+    assert_eq!(
+        eval_function(nr_ir, &TEST_RF, &mut ns).unwrap(),
+        EvalStop::Trap(TrapKind::NoReturn)
+    );
+
+    // Negative verify_ssa checks: non-SSA rejected, bad pred symmetry, mid-block write, non-dominating use.
+    let non_ssa = LirFunction::new(Va(0xF000), Width::W64, Endian::Little);
+    assert!(verify_ssa(non_ssa.as_ir()).is_err());
+
+    let mut bad_pred = ir.clone();
+    bad_pred.blocks[bb3.0 as usize].preds.pop();
+    assert!(verify_ssa(&bad_pred).is_err());
+
+    let mut bad_write = LirFunction::new_ssa(Va(0xF100), Width::W64, Endian::Little);
+    let bw = bad_write.as_ir_mut();
+    let bp = bw.arena.intern_pass(PassId::LIFT);
+    let bo = Origin {
+        insns: VaSpan::One(Va(0xF100)),
+        pass: bp,
+        rewrite_of: None,
+    };
+    let b0 = bw.push_block(Some(Va(0xF100)), vec![]);
+    let bc = bw.arena.push(Op::Const(1), Width::W64, bo);
+    let bwr = bw.arena.push(
+        Op::Write {
+            dst: Storage::Reg(RAX),
+            val: bc,
+        },
+        Width::VOID,
+        bo,
+    );
+    let badd = bw.arena.push(Op::Add(bc, bc), Width::W64, bo);
+    let bret = bw.arena.push(Op::Ret, Width::VOID, bo);
+    bw.blocks[b0.0 as usize].insts.extend([bc, bwr, badd, bret]);
+    assert!(
+        verify_ssa(bw)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.message.contains("immediately before"))
+    );
+
+    let mut bad_dom = LirFunction::new_ssa(Va(0xF200), Width::W64, Endian::Little);
+    let bd = bad_dom.as_ir_mut();
+    let dp = bd.arena.intern_pass(PassId::LIFT);
+    let dorig = Origin {
+        insns: VaSpan::One(Va(0xF200)),
+        pass: dp,
+        rewrite_of: None,
+    };
+    let db0 = bd.push_block(Some(Va(0xF200)), vec![]);
+    let db1 = bd.push_block(Some(Va(0xF210)), vec![db0]);
+    let db2 = bd.push_block(Some(Va(0xF220)), vec![db0]);
+    let db3 = bd.push_block(Some(Va(0xF230)), vec![db1, db2]);
+    let dcond = bd.arena.push(Op::Const(1), Width::W1, dorig);
+    let dbr = bd.arena.push_branch(fg_ir::BranchData {
+        cond: dcond,
+        taken: JumpTarget::Block(db1),
+        fallthrough: JumpTarget::Block(db2),
+    });
+    let dbr_i = bd.arena.push(Op::Branch(dbr), Width::VOID, dorig);
+    bd.blocks[db0.0 as usize].insts.extend([dcond, dbr_i]);
+    let dval = bd.arena.push(Op::Const(7), Width::W64, dorig);
+    let dj1 = bd
+        .arena
+        .push(Op::Jump(JumpTarget::Block(db3)), Width::VOID, dorig);
+    bd.blocks[db1.0 as usize].insts.extend([dval, dj1]);
+    let dj2 = bd
+        .arena
+        .push(Op::Jump(JumpTarget::Block(db3)), Width::VOID, dorig);
+    bd.blocks[db2.0 as usize].insts.push(dj2);
+    let dwr = bd.arena.push(
+        Op::Write {
+            dst: Storage::Reg(RAX),
+            val: dval,
+        },
+        Width::VOID,
+        dorig,
+    );
+    let dret = bd.arena.push(Op::Ret, Width::VOID, dorig);
+    bd.blocks[db3.0 as usize].insts.extend([dwr, dret]);
+    assert!(
+        verify_ssa(bd)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.message.contains("dominate"))
+    );
+}
+
+#[test]
+fn verify_ssa_malformed_cfgs_do_not_panic_or_hang() {
+    use fg_ir::verify_ssa;
+
+    let make_base = || {
+        let mut lir = LirFunction::new_ssa(Va(0x10000), Width::W64, Endian::Little);
+        let ir = lir.as_ir_mut();
+        let p = ir.arena.intern_pass(PassId::LIFT);
+        let o = Origin {
+            insns: VaSpan::One(Va(0x10000)),
+            pass: p,
+            rewrite_of: None,
+        };
+        (lir, o)
+    };
+
+    // 1. bb0 with a back-edge predecessor must be rejected cleanly.
+    let (mut lir, o) = make_base();
+    let ir = lir.as_ir_mut();
+    let bb0 = ir.push_block(Some(Va(0x10000)), vec![]);
+    let j_self = ir
+        .arena
+        .push(Op::Jump(JumpTarget::Block(bb0)), Width::VOID, o);
+    ir.blocks[bb0.0 as usize].preds.push(bb0);
+    ir.blocks[bb0.0 as usize].insts.push(j_self);
+    let errs = verify_ssa(ir).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e
+            .message
+            .contains("entry block bb0 must have no predecessors")),
+        "expected entry-pred error, got {errs:?}"
+    );
+
+    // 2. Unreachable block with a self-loop predecessor must not panic/hang.
+    let (mut lir, o) = make_base();
+    let ir = lir.as_ir_mut();
+    let bb0 = ir.push_block(Some(Va(0x10000)), vec![]);
+    let bb1 = ir.push_block(Some(Va(0x10010)), vec![]);
+    let ret0 = ir.arena.push(Op::Ret, Width::VOID, o);
+    let j_self = ir
+        .arena
+        .push(Op::Jump(JumpTarget::Block(bb1)), Width::VOID, o);
+    ir.blocks[bb0.0 as usize].insts.push(ret0);
+    ir.blocks[bb1.0 as usize].preds.push(bb1);
+    ir.blocks[bb1.0 as usize].insts.push(j_self);
+    let errs = verify_ssa(ir).unwrap_err();
+    assert!(errs.iter().any(|e| e.message.contains("unreachable")));
+
+    // 3. Reachable block listing an unreachable block as predecessor must not panic/hang.
+    let (mut lir, o) = make_base();
+    let ir = lir.as_ir_mut();
+    let bb0 = ir.push_block(Some(Va(0x10000)), vec![]);
+    let bb1 = ir.push_block(Some(Va(0x10010)), vec![bb0]);
+    let bb2 = ir.push_block(Some(Va(0x10020)), vec![]);
+    let j01 = ir
+        .arena
+        .push(Op::Jump(JumpTarget::Block(bb1)), Width::VOID, o);
+    let ret1 = ir.arena.push(Op::Ret, Width::VOID, o);
+    let j21 = ir
+        .arena
+        .push(Op::Jump(JumpTarget::Block(bb1)), Width::VOID, o);
+    ir.blocks[bb0.0 as usize].insts.push(j01);
+    ir.blocks[bb1.0 as usize].preds.push(bb2);
+    ir.blocks[bb1.0 as usize].insts.push(ret1);
+    ir.blocks[bb2.0 as usize].insts.push(j21);
+    let errs = verify_ssa(ir).unwrap_err();
+    assert!(errs.iter().any(|e| e.message.contains("unreachable")));
+
+    // 4. Unsorted Op::Switch cases must be rejected by verify_function.
+    let (mut sw_lir, o) = make_base();
+    let sw_ir = sw_lir.as_ir_mut();
+    let bb0 = sw_ir.push_block(Some(Va(0x10000)), vec![]);
+    let bb1 = sw_ir.push_block(Some(Va(0x10010)), vec![bb0]);
+    let bb2 = sw_ir.push_block(Some(Va(0x10020)), vec![bb0]);
+    let tgt = sw_ir.arena.push(Op::Const(0x10010), Width::W64, o);
+    let bad_cases = sw_ir.arena.push_switch_cases(&[
+        fg_ir::SwitchCase {
+            va: Va(0x10020),
+            block: bb2,
+        },
+        fg_ir::SwitchCase {
+            va: Va(0x10010),
+            block: bb1,
+        },
+    ]);
+    let sw_id = sw_ir.arena.push_switch(fg_ir::SwitchData {
+        target: tgt,
+        cases: bad_cases,
+    });
+    let sw = sw_ir.arena.push(Op::Switch(sw_id), Width::VOID, o);
+    let r1 = sw_ir.arena.push(Op::Ret, Width::VOID, o);
+    let r2 = sw_ir.arena.push(Op::Ret, Width::VOID, o);
+    sw_ir.blocks[bb0.0 as usize].insts.extend([tgt, sw]);
+    sw_ir.blocks[bb1.0 as usize].insts.push(r1);
+    sw_ir.blocks[bb2.0 as usize].insts.push(r2);
+    let errs = verify_function(sw_ir).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.message.contains("strictly sorted")),
+        "expected sorted-switch error, got {errs:?}"
+    );
+}

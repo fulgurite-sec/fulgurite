@@ -427,6 +427,44 @@ pub(crate) fn lift_bytes_into(
     count
 }
 
+/// Lifts up to `max_insns` contiguous x86/x86-64 instructions using a single
+/// `iced_x86::Decoder`, returning `(insns_lifted, bytes_consumed)`.
+///
+/// Stops on decode error, `max_insns`, or as soon as the current micro-block
+/// is terminated (calls do NOT terminate a block).
+pub(crate) fn lift_block_into(
+    arch_id: ArchId,
+    bytes: &[u8],
+    start_va: Va,
+    bitness: u32,
+    max_insns: u32,
+    b: &mut LirBuilder,
+) -> (u32, usize) {
+    if (bitness != 32 && bitness != 64) || max_insns == 0 {
+        return (0, 0);
+    }
+    let mut decoder = Decoder::with_ip(bitness, bytes, start_va.0, crate::DECODER_OPTIONS);
+    let mut instr = Instruction::default();
+    let mut count = 0u32;
+    let mut consumed = 0usize;
+    while count < max_insns && decoder.can_decode() {
+        decoder.decode_out(&mut instr);
+        if decoder.last_error() != DecoderError::None {
+            break;
+        }
+        b.set_va(Va(instr.ip()));
+        if !lift_instr(arch_id, &instr, bitness, b) {
+            break;
+        }
+        consumed = instr.next_ip().wrapping_sub(start_va.0) as usize;
+        count += 1;
+        if b.current_block_is_terminated() {
+            break;
+        }
+    }
+    (count, consumed)
+}
+
 /// Lifts a single decoded `iced_x86::Instruction` into `b`.
 /// Returns `false` only for unsupported modes (e.g. 16-bit).
 pub(crate) fn lift_instr(

@@ -285,6 +285,35 @@ pub(crate) fn lift_bytes_into(
     Ok(off)
 }
 
+/// Lifts up to `max_insns` contiguous AArch64 instructions directly from `bytes`
+/// into `b`, returning `(insns_lifted, bytes_consumed)`.
+///
+/// Stops on invalid/truncated bytes, `max_insns`, or as soon as the current
+/// micro-block is terminated.
+pub(crate) fn lift_block_into(
+    bytes: &[u8],
+    start_va: Va,
+    max_insns: u32,
+    b: &mut LirBuilder,
+) -> (u32, usize) {
+    let mut off = 0usize;
+    let mut count = 0u32;
+    while count < max_insns && off + 4 <= bytes.len() {
+        let va = Va(start_va.0.wrapping_add(off as u64));
+        let w = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        b.set_va(va);
+        if !lift_word(w, va, b, true) {
+            break;
+        }
+        off += 4;
+        count += 1;
+        if b.current_block_is_terminated() {
+            break;
+        }
+    }
+    (count, off)
+}
+
 fn lift_word(w: u32, va: Va, b: &mut LirBuilder, validate_fallback: bool) -> bool {
     let Some(enc) = find(w) else {
         return false;
@@ -1795,7 +1824,7 @@ fn lift_loadlit(op: &str, name: &str, w: u32, va: Va, b: &mut LirBuilder) -> boo
 }
 
 fn lift_ldst_single(op: &str, name: &str, w: u32, mode: AddrMode, b: &mut LirBuilder) -> bool {
-    if op.starts_with("PRF") {
+    if op.starts_with("PRF") || op == "RPRFM" {
         return true;
     }
     let is_store = op.starts_with("ST");
@@ -2525,9 +2554,9 @@ fn emit_intrinsic(name: &str, w: u32, b: &mut LirBuilder) {
     let rm = (w >> 16) & 31;
     let rt2 = (w >> 10) & 31;
 
-    let mut defs_buf = [Storage::Reg(Reg(0)); 5];
+    let mut defs_buf = [Storage::Reg(Reg(0)); 12];
     let mut dlen = 0usize;
-    let mut uses_buf = [Storage::Reg(Reg(0)); 4];
+    let mut uses_buf = [Storage::Reg(Reg(0)); 12];
     let mut ulen = 0usize;
 
     let mut push_def = |s: Storage| {
@@ -2554,50 +2583,78 @@ fn emit_intrinsic(name: &str, w: u32, b: &mut LirBuilder) {
         may_trap = true;
         reads_mem = true;
         writes_mem = true;
-    } else if has_tag(name, "_ldst") || has_tag(name, "_memop") || has_tag(name, "_comswap") {
+    } else if has_tag(name, "_ldst") || has_tag(name, "_memop") || has_tag(name, "comswap") {
         let is_store = op.starts_with("ST");
-        let is_atomic = has_tag(name, "_memop") || has_tag(name, "_comswap");
+        let is_atomic = has_tag(name, "_memop") || has_tag(name, "comswap");
         reads_mem = !is_store || is_atomic;
         writes_mem = is_store || is_atomic;
         push_use(Storage::Reg(gpr(rn)));
-        if (w >> 26) & 1 != 0 {
-            if is_store {
-                push_use(Storage::Reg(vreg(rd)));
-            } else {
-                push_def(Storage::Reg(vreg(rd)));
+        if op == "LD64B" || op.starts_with("ST64B") {
+            for k in 0..8u32 {
+                let r = rd + k;
+                if r < 31 {
+                    if op == "LD64B" {
+                        push_def(Storage::Reg(gpr(r)));
+                    } else {
+                        push_use(Storage::Reg(gpr(r)));
+                    }
+                }
             }
-            if has_tag(name, "pair") {
-                if is_store {
-                    push_use(Storage::Reg(vreg(rt2)));
-                } else {
-                    push_def(Storage::Reg(vreg(rt2)));
+            if (op == "ST64BV" || op == "ST64BV0") && rm != 31 {
+                push_def(Storage::Reg(gpr(rm)));
+            }
+        } else if has_tag(name, "comswappr") {
+            for r in [rm, (rm + 1) & 31] {
+                if r != 31 {
+                    push_use(Storage::Reg(gpr(r)));
+                    push_def(Storage::Reg(gpr(r)));
+                }
+            }
+            for r in [rd, (rd + 1) & 31] {
+                if r != 31 {
+                    push_use(Storage::Reg(gpr(r)));
                 }
             }
         } else {
-            if is_store && rd != 31 {
-                push_use(Storage::Reg(gpr(rd)));
-            } else if !is_store && rd != 31 {
-                push_def(Storage::Reg(gpr(rd)));
-            }
-            if has_tag(name, "pair") && rt2 != 31 {
+            if (w >> 26) & 1 != 0 {
                 if is_store {
-                    push_use(Storage::Reg(gpr(rt2)));
+                    push_use(Storage::Reg(vreg(rd)));
                 } else {
-                    push_def(Storage::Reg(gpr(rt2)));
+                    push_def(Storage::Reg(vreg(rd)));
+                }
+                if has_tag(name, "pair") {
+                    if is_store {
+                        push_use(Storage::Reg(vreg(rt2)));
+                    } else {
+                        push_def(Storage::Reg(vreg(rt2)));
+                    }
+                }
+            } else {
+                if is_store && rd != 31 {
+                    push_use(Storage::Reg(gpr(rd)));
+                } else if !is_store && rd != 31 {
+                    push_def(Storage::Reg(gpr(rd)));
+                }
+                if (has_tag(name, "pair") || has_tag(name, "_ldstexclp")) && rt2 != 31 {
+                    if is_store {
+                        push_use(Storage::Reg(gpr(rt2)));
+                    } else {
+                        push_def(Storage::Reg(gpr(rt2)));
+                    }
                 }
             }
-        }
-        if is_atomic && rm != 31 {
-            push_use(Storage::Reg(gpr(rm)));
-            if has_tag(name, "_comswap") {
+            if is_atomic && rm != 31 {
+                push_use(Storage::Reg(gpr(rm)));
+                if has_tag(name, "comswap") {
+                    push_def(Storage::Reg(gpr(rm)));
+                }
+            }
+            if has_tag(name, "excl") && is_store && rm != 31 {
                 push_def(Storage::Reg(gpr(rm)));
             }
-        }
-        if has_tag(name, "excl") && is_store && rm != 31 {
-            push_def(Storage::Reg(gpr(rm)));
-        }
-        if has_tag(name, "pre") || has_tag(name, "post") {
-            push_def(Storage::Reg(gpr(rn)));
+            if has_tag(name, "pre") || has_tag(name, "post") {
+                push_def(Storage::Reg(gpr(rn)));
+            }
         }
     } else if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase) {
         // SVE / SME: conservative vector/predicate effect.
@@ -2635,6 +2692,18 @@ fn emit_intrinsic(name: &str, w: u32, b: &mut LirBuilder) {
                 push_def(Storage::Flag(FLAG_Z));
                 push_def(Storage::Flag(FLAG_C));
                 push_def(Storage::Flag(FLAG_V));
+            }
+        } else if op == "FMOV" && has_tag(name, "_float2int") {
+            if name.starts_with("FMOV_H") {
+                push_def(Storage::Reg(vreg(rd)));
+                if rn != 31 {
+                    push_use(Storage::Reg(gpr(rn)));
+                }
+            } else {
+                if rd != 31 {
+                    push_def(Storage::Reg(gpr(rd)));
+                }
+                push_use(Storage::Reg(vreg(rn)));
             }
         } else {
             push_def(Storage::Reg(vreg(rd)));

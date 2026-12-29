@@ -1658,3 +1658,121 @@ fn arm64_differential_oracle() {
         "arm64_differential_oracle: {checks} checks passed (mode={mode}, features=0x{feat:x})"
     );
 }
+
+#[test]
+fn fallback_intrinsic_metadata_deferred_fixes() {
+    use fg_ir::Storage;
+
+    let lift_one = |word: u32| {
+        let bytes = word.to_le_bytes();
+        let insn = ARM64.decode(&bytes, Va(CODE_BASE), Mode::Native).unwrap();
+        let mut b = LirBuilder::new(Va(CODE_BASE), Width::W64, fg_core::Endian::Little);
+        assert!(ARM64.lift(&insn, &mut b));
+        let lifted = b.finish();
+        lifted.verify().expect("lifted fallback must verify");
+        lifted
+    };
+
+    let defs_uses = |lifted: &fg_ir::LiftedInsn| -> (Vec<Storage>, Vec<Storage>) {
+        for &vid in &lifted.blocks[0].insts {
+            if let Some(inst) = lifted.arena.inst(vid)
+                && let Op::Intrinsic(id) = inst.op
+            {
+                let intr = lifted.arena.intrinsic(id).unwrap();
+                return (
+                    lifted.arena.storages(intr.defs).to_vec(),
+                    lifted.arena.storages(intr.uses).to_vec(),
+                );
+            }
+        }
+        panic!("expected Op::Intrinsic in lifted instruction");
+    };
+
+    // FMOV_{32H,64H,H32,H64}_float2int GPR<->FP direction.
+    let (defs, uses) = defs_uses(&lift_one(0x1ee6_0000 | (3 << 5) | 2)); // fmov w2, h3
+    assert_eq!(defs, vec![Storage::Reg(Reg(2))]);
+    assert_eq!(uses, vec![Storage::Reg(Reg(32 + 3))]);
+
+    let (defs, uses) = defs_uses(&lift_one(0x9ee6_0000 | (4 << 5) | 5)); // fmov x5, h4
+    assert_eq!(defs, vec![Storage::Reg(Reg(5))]);
+    assert_eq!(uses, vec![Storage::Reg(Reg(32 + 4))]);
+
+    let (defs, uses) = defs_uses(&lift_one(0x1ee7_0000 | (6 << 5) | 7)); // fmov h7, w6
+    assert_eq!(defs, vec![Storage::Reg(Reg(32 + 7))]);
+    assert_eq!(uses, vec![Storage::Reg(Reg(6))]);
+
+    let (defs, uses) = defs_uses(&lift_one(0x9ee7_0000 | (8 << 5) | 9)); // fmov h9, x8
+    assert_eq!(defs, vec![Storage::Reg(Reg(32 + 9))]);
+    assert_eq!(uses, vec![Storage::Reg(Reg(8))]);
+
+    // RPRFM_R_ldst_regoff is a no-op prefetch.
+    let rprfm = lift_one(0xf8a0_4818 | (1 << 16) | (2 << 5));
+    assert!(rprfm.blocks[0].insts.is_empty());
+
+    // LDXP / STXP include rt2 (and STXP status reg rm).
+    let (defs, uses) = defs_uses(&lift_one(
+        0xc860_0000 | (31 << 16) | (4 << 10) | (5 << 5) | 2,
+    ));
+    assert_eq!(defs, vec![Storage::Reg(Reg(2)), Storage::Reg(Reg(4))]);
+    assert_eq!(uses, vec![Storage::Reg(Reg(5))]);
+
+    let (defs, uses) = defs_uses(&lift_one(
+        0xc820_0000 | (6 << 16) | (4 << 10) | (5 << 5) | 2,
+    ));
+    assert_eq!(defs, vec![Storage::Reg(Reg(6))]);
+    assert_eq!(
+        uses,
+        vec![
+            Storage::Reg(Reg(5)),
+            Storage::Reg(Reg(2)),
+            Storage::Reg(Reg(4)),
+        ]
+    );
+
+    // CASPT_CP64_comswappr_unpriv (fallback):
+    // uses+defs (rs, rs+1), uses (rt, rt+1) and rn.
+    let (defs, uses) = defs_uses(&lift_one(0x4980_7c00 | (2 << 16) | (5 << 5) | 6));
+    assert_eq!(defs, vec![Storage::Reg(Reg(2)), Storage::Reg(Reg(3))]);
+    assert_eq!(
+        uses,
+        vec![
+            Storage::Reg(Reg(5)),
+            Storage::Reg(Reg(2)),
+            Storage::Reg(Reg(3)),
+            Storage::Reg(Reg(6)),
+            Storage::Reg(Reg(7)),
+        ]
+    );
+
+    // RCWCASP_C64_rcwcomswappr (fallback): matches `comswap`/`comswappr` tags.
+    let (defs, uses) = defs_uses(&lift_one(0x1920_0c00 | (2 << 16) | (5 << 5) | 6));
+    assert_eq!(defs, vec![Storage::Reg(Reg(2)), Storage::Reg(Reg(3))]);
+    assert_eq!(
+        uses,
+        vec![
+            Storage::Reg(Reg(5)),
+            Storage::Reg(Reg(2)),
+            Storage::Reg(Reg(3)),
+            Storage::Reg(Reg(6)),
+            Storage::Reg(Reg(7)),
+        ]
+    );
+
+    // LD64B / ST64B / ST64BV: 8 consecutive GPRs starting at rd (skipping >= 31).
+    let (defs, uses) = defs_uses(&lift_one(0xf83f_d000 | (10 << 5) | 4));
+    assert_eq!(
+        defs,
+        (4..12u16).map(|r| Storage::Reg(Reg(r))).collect::<Vec<_>>()
+    );
+    assert_eq!(uses, vec![Storage::Reg(Reg(10))]);
+
+    let (defs, uses) = defs_uses(&lift_one(0xf83f_9000 | (10 << 5) | 4));
+    assert!(defs.is_empty());
+    let mut expected_uses = vec![Storage::Reg(Reg(10))];
+    expected_uses.extend((4..12u16).map(|r| Storage::Reg(Reg(r))));
+    assert_eq!(uses, expected_uses);
+
+    let (defs, uses) = defs_uses(&lift_one(0xf820_b000 | (12 << 16) | (10 << 5) | 4));
+    assert_eq!(defs, vec![Storage::Reg(Reg(12))]);
+    assert_eq!(uses, expected_uses);
+}

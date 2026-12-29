@@ -266,6 +266,20 @@ impl Arch for X86 {
         b.set_va(insn.va);
         lift::lift_instr(self.id, &instr, bitness, b)
     }
+
+    fn lift_block(
+        &self,
+        bytes: &[u8],
+        start_va: Va,
+        mode: Mode,
+        max_insns: u32,
+        b: &mut LirBuilder,
+    ) -> (u32, usize) {
+        let Some(bitness) = self.bitness(mode) else {
+            return (0, 0);
+        };
+        lift::lift_block_into(self.id, bytes, start_va, bitness, max_insns, b)
+    }
 }
 
 /// A general-purpose register's low bits. The high-byte registers (`ah`...)

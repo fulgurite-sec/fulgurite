@@ -34,6 +34,48 @@ pub struct CallId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct BranchId(pub u32);
 
+/// Index of a [`SwitchData`] record inside `IrArena`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct SwitchId(pub u32);
+
+/// One resolved jump-table entry inside a [`SwitchData`] descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct SwitchCase {
+    /// Target virtual address stored in the jump table.
+    pub va: Va,
+    /// Corresponding basic block inside the `IrFunction`.
+    pub block: BlockId,
+}
+
+/// Contiguous slice of [`SwitchCase`] entries stored in `IrArena`'s switch-case pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct SwitchCaseRange {
+    /// First index in the switch-case pool.
+    pub start: u32,
+    /// Number of cases.
+    pub len: u16,
+}
+
+impl SwitchCaseRange {
+    /// Empty switch-case range.
+    pub const EMPTY: SwitchCaseRange = SwitchCaseRange { start: 0, len: 0 };
+
+    /// True if this range contains no cases.
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+/// Pooled descriptor for [`Op::Switch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct SwitchData {
+    /// Dynamically computed jump target address (`ptr_width`).
+    pub target: ValId,
+    /// Resolved `(va, block)` targets sorted deterministically by `va`.
+    pub cases: SwitchCaseRange,
+}
+
 /// Index of an [`IntrinsicData`] record inside `IrArena`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct IntrinsicId(pub u32);
@@ -185,6 +227,8 @@ pub enum TrapKind {
     Illegal,
     /// Bounds-check failure.
     Bounds,
+    /// Control reached a call that never returns.
+    NoReturn,
     /// Other/user-defined trap.
     User,
 }
@@ -489,6 +533,8 @@ pub enum Op {
     Jump(JumpTarget),
     /// Pooled conditional branch (terminator, void result).
     Branch(BranchId),
+    /// Pooled multi-way jump-table switch (terminator, void result).
+    Switch(SwitchId),
     /// Function return (terminator, void result).
     Ret,
 }
@@ -497,7 +543,10 @@ impl Op {
     /// True if this op is a basic-block or micro-block terminator.
     #[inline]
     pub const fn is_terminator(&self) -> bool {
-        matches!(self, Op::Trap(_) | Op::Jump(_) | Op::Branch(_) | Op::Ret)
+        matches!(
+            self,
+            Op::Trap(_) | Op::Jump(_) | Op::Branch(_) | Op::Switch(_) | Op::Ret
+        )
     }
 
     /// True if this op always has [`crate::storage::Width::VOID`].
@@ -510,6 +559,7 @@ impl Op {
                 | Op::Trap(_)
                 | Op::Jump(_)
                 | Op::Branch(_)
+                | Op::Switch(_)
                 | Op::Ret
         )
     }
@@ -672,6 +722,170 @@ impl Op {
                     if let JumpTarget::Indirect(v) = br.fallthrough {
                         f(v);
                     }
+                }
+            }
+            Op::Switch(id) => {
+                if let Some(sw) = arena.switch(id) {
+                    f(sw.target);
+                }
+            }
+        }
+    }
+
+    /// Visits every intra-function [`BlockId`] target of a terminator op in
+    /// deterministic order.
+    pub fn for_each_target_block(&self, arena: &IrArena, mut f: impl FnMut(BlockId)) {
+        match *self {
+            Op::Jump(JumpTarget::Block(b)) => f(b),
+            Op::Branch(id) => {
+                if let Some(br) = arena.branch(id) {
+                    if let JumpTarget::Block(b) = br.taken {
+                        f(b);
+                    }
+                    if let JumpTarget::Block(b) = br.fallthrough {
+                        f(b);
+                    }
+                }
+            }
+            Op::Switch(id) => {
+                if let Some(sw) = arena.switch(id) {
+                    for case in arena.switch_cases(sw.cases) {
+                        f(case.block);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Rewrites every [`ValId`] operand read by this op in place via `f`.
+    pub fn remap_uses(&mut self, arena: &mut IrArena, mut f: impl FnMut(ValId) -> ValId) {
+        match self {
+            Op::Const(_) | Op::Const128(_) | Op::Undef | Op::Read(_) | Op::Param { .. } => {}
+            Op::Neg(a)
+            | Op::Not(a)
+            | Op::Parity(a)
+            | Op::PopCount(a)
+            | Op::Clz(a)
+            | Op::Ctz(a)
+            | Op::BitReverse(a)
+            | Op::ByteSwap(a)
+            | Op::ZExt(a)
+            | Op::SExt(a)
+            | Op::Trunc(a)
+            | Op::Extract { src: a, .. }
+            | Op::FSqrt(a, _)
+            | Op::FRound(a, _, _)
+            | Op::FNeg(a)
+            | Op::FAbs(a)
+            | Op::FCvtFloat(a, _)
+            | Op::FCvtIntToFloat { src: a, .. }
+            | Op::FCvtFloatToInt { src: a, .. }
+            | Op::Load { addr: a, .. }
+            | Op::Write { val: a, .. } => *a = f(*a),
+            Op::Add(a, b)
+            | Op::Sub(a, b)
+            | Op::Mul(a, b)
+            | Op::UMulH(a, b)
+            | Op::SMulH(a, b)
+            | Op::UDiv(a, b)
+            | Op::SDiv(a, b)
+            | Op::URem(a, b)
+            | Op::SRem(a, b)
+            | Op::CarryAdd(a, b)
+            | Op::OverflowAdd(a, b)
+            | Op::CarrySub(a, b)
+            | Op::OverflowSub(a, b)
+            | Op::And(a, b)
+            | Op::Or(a, b)
+            | Op::Xor(a, b)
+            | Op::Shl(a, b)
+            | Op::LShr(a, b)
+            | Op::AShr(a, b)
+            | Op::Rol(a, b)
+            | Op::Ror(a, b)
+            | Op::Concat(a, b)
+            | Op::Eq(a, b)
+            | Op::Ne(a, b)
+            | Op::ULt(a, b)
+            | Op::ULe(a, b)
+            | Op::SLt(a, b)
+            | Op::SLe(a, b)
+            | Op::FAdd(a, b, _)
+            | Op::FSub(a, b, _)
+            | Op::FMul(a, b, _)
+            | Op::FDiv(a, b, _)
+            | Op::FMin(a, b, _, _)
+            | Op::FMax(a, b, _, _)
+            | Op::FCmp(a, b, _)
+            | Op::Store {
+                addr: a, val: b, ..
+            } => {
+                *a = f(*a);
+                *b = f(*b);
+            }
+            Op::CarryAdc(a, b, c)
+            | Op::OverflowAdc(a, b, c)
+            | Op::CarrySbb(a, b, c)
+            | Op::OverflowSbb(a, b, c)
+            | Op::Select {
+                cond: a,
+                if_true: b,
+                if_false: c,
+            } => {
+                *a = f(*a);
+                *b = f(*b);
+                *c = f(*c);
+            }
+            Op::FMAdd { args, .. } | Op::Phi(args) => {
+                for v in arena.args_mut(*args) {
+                    *v = f(*v);
+                }
+            }
+            Op::Call(id) => {
+                let ranges = arena.call_mut(*id).map(|call| {
+                    if let CallTarget::Indirect(t) = &mut call.target {
+                        *t = f(*t);
+                    }
+                    (call.args, call.rets)
+                });
+                if let Some((args, rets)) = ranges {
+                    for v in arena.args_mut(args) {
+                        *v = f(*v);
+                    }
+                    for v in arena.args_mut(rets) {
+                        *v = f(*v);
+                    }
+                }
+            }
+            Op::Intrinsic(id) => {
+                let args = arena.intrinsic(*id).map(|intr| intr.args);
+                if let Some(args) = args {
+                    for v in arena.args_mut(args) {
+                        *v = f(*v);
+                    }
+                }
+            }
+            Op::Trap(_) | Op::Ret => {}
+            Op::Jump(target) => {
+                if let JumpTarget::Indirect(v) = target {
+                    *v = f(*v);
+                }
+            }
+            Op::Branch(id) => {
+                if let Some(br) = arena.branch_mut(*id) {
+                    br.cond = f(br.cond);
+                    if let JumpTarget::Indirect(v) = &mut br.taken {
+                        *v = f(*v);
+                    }
+                    if let JumpTarget::Indirect(v) = &mut br.fallthrough {
+                        *v = f(*v);
+                    }
+                }
+            }
+            Op::Switch(id) => {
+                if let Some(sw) = arena.switch_mut(*id) {
+                    sw.target = f(sw.target);
                 }
             }
         }

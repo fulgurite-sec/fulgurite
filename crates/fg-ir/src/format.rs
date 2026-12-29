@@ -346,6 +346,7 @@ fn fmt_trap(k: TrapKind) -> &'static str {
         TrapKind::Breakpoint => "breakpoint",
         TrapKind::Illegal => "illegal",
         TrapKind::Bounds => "bounds",
+        TrapKind::NoReturn => "no_return",
         TrapKind::User => "user",
     }
 }
@@ -533,6 +534,17 @@ fn format_op(
                 fmt_target(br.fallthrough, arena, regs, opts, inlined)
             ),
             None => format!("<bad branch {}>", id.0),
+        },
+        Op::Switch(id) => match arena.switch(id) {
+            Some(sw) => {
+                let cases: Vec<String> = arena
+                    .switch_cases(sw.cases)
+                    .iter()
+                    .map(|c| format!("0x{:x} -> bb{}", c.va.0, c.block.0))
+                    .collect();
+                format!("switch {} [{}]", v(sw.target), cases.join(", "))
+            }
+            None => format!("<bad switch {}>", id.0),
         },
         Op::Ret => "ret".into(),
     }

@@ -379,4 +379,18 @@ impl Arch for Arm64 {
         }
         lift::lift_insn(insn, b)
     }
+
+    fn lift_block(
+        &self,
+        bytes: &[u8],
+        start_va: Va,
+        mode: Mode,
+        max_insns: u32,
+        b: &mut LirBuilder,
+    ) -> (u32, usize) {
+        if mode != Mode::Native {
+            return (0, 0);
+        }
+        lift::lift_block_into(bytes, start_va, max_insns, b)
+    }
 }
