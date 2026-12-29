@@ -6,6 +6,8 @@
 
 use crate::effect::{Effect, RegPart};
 use crate::insn::{DecodeError, Insn, Mode};
+use crate::lir::LirBuilder;
+use crate::storage::{CallingConvention, RegisterFile};
 use crate::token::{Syntax, Token};
 use fg_core::{ArchId, Va};
 
@@ -70,5 +72,24 @@ pub trait Arch: Send + Sync {
     /// The name of a register's low bits, as listings write it.
     fn reg_name(&self, r: RegPart) -> String {
         format!("r{}.{}", r.reg.0, r.bits)
+    }
+
+    /// Full-width register and flag inventory with dense `0..N` slot indices.
+    fn registers(&self) -> &'static RegisterFile {
+        &RegisterFile::EMPTY
+    }
+
+    /// Calling conventions supported by this architecture.
+    fn calling_conventions(&self) -> &'static [CallingConvention] {
+        &[]
+    }
+
+    /// Lifts one decoded instruction into LIR micro-blocks via `b`.
+    ///
+    /// Returns `true` when the instruction was lifted with exact semantics or
+    /// an explicit `Op::Intrinsic`; returns `false` if this architecture does
+    /// not yet implement lifting.
+    fn lift(&self, _insn: &Insn, _b: &mut LirBuilder) -> bool {
+        false
     }
 }
