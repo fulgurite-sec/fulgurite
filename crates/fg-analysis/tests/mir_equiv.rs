@@ -2138,3 +2138,64 @@ fn run_ir_pipeline_one_shot_smoke() {
     let mir = res.into_mir().expect("Tier::Mir result");
     mir.verify().expect("MirFunction verifies");
 }
+
+#[test]
+fn synthetic_pure_intrinsic_barrier_preserved_by_dce() {
+    let rf = X86_64.registers();
+    let rdi = find_reg(&X86_64, "rdi");
+    let rax = find_reg(&X86_64, "rax");
+
+    let mut ir = IrFunction::new(Va(0x1000), Tier::Mir, true, Width::W64, Endian::Little);
+    let pass = ir.arena.intern_pass(PassId::LIFT);
+    let orig = Origin {
+        insns: VaSpan::One(Va(0x1000)),
+        pass,
+        rewrite_of: None,
+    };
+    let bb0 = ir.push_block(Some(Va(0x1000)), vec![]);
+    let p_rdi = ir.arena.push(
+        Op::Param {
+            index: 0,
+            storage: Some(Storage::Reg(rdi)),
+        },
+        Width::W64,
+        orig,
+    );
+    let wr_in = ir.arena.push(
+        Op::Write {
+            dst: Storage::Reg(rdi),
+            val: p_rdi,
+        },
+        Width::VOID,
+        orig,
+    );
+    let uses = ir.arena.push_storages(&[Storage::Reg(rdi)]);
+    let defs = ir.arena.push_storages(&[Storage::Reg(rdi)]);
+    let intr_id = ir.arena.push_intrinsic(IntrinsicData {
+        name: "simd_pure".into(),
+        args: fg_ir::ArgRange::EMPTY,
+        defs,
+        uses,
+        reads_mem: false,
+        writes_mem: false,
+        may_trap: false,
+    });
+    let intr = ir.arena.push(Op::Intrinsic(intr_id), Width::VOID, orig);
+    let rd_out = ir.arena.push(Op::Read(Storage::Reg(rdi)), Width::W64, orig);
+    let wr_ret = ir.arena.push(
+        Op::Write {
+            dst: Storage::Reg(rax),
+            val: rd_out,
+        },
+        Width::VOID,
+        orig,
+    );
+    let ret = ir.arena.push(Op::Ret, Width::VOID, orig);
+    ir.blocks[bb0.0 as usize].insts = vec![p_rdi, wr_in, intr, rd_out, wr_ret, ret];
+    verify_ssa(&ir).expect("pre-dce verifies");
+
+    let mut log = ExplainLog::enabled();
+    let ds = run_dce(&mut ir, rf, &mut log);
+    assert_eq!(ds.insts_removed, 0);
+    verify_ssa(&ir).expect("post-dce must keep pure intrinsic barrier and its writes valid");
+}

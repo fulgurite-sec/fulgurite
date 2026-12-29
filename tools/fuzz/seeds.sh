@@ -93,8 +93,8 @@ for cc in x86_64-w64-mingw32-gcc x86_64-w64-mingw32-clang aarch64-w64-mingw32-cl
 done
 [ "$pe" -eq 0 ] && note "no MinGW toolchain; no PE seeds"
 
-for target in load disasm functions xrefs; do
+for target in load disasm functions xrefs ir_pipeline; do
     mkdir -p "$corpus/$target"
     cp "$seeds"/* "$corpus/$target/"
 done
-echo "$(ls "$seeds" | wc -l) seeds in $corpus/{load,disasm,functions,xrefs}"
+echo "$(ls "$seeds" | wc -l) seeds in $corpus/{load,disasm,functions,xrefs,ir_pipeline}"

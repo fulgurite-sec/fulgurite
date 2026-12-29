@@ -176,9 +176,21 @@ pub fn run_sccp(
     opts: &SccpOptions,
     log: &mut ExplainLog,
 ) -> SccpStats {
+    run_sccp_with_block_map(ir, rf, rodata, opts, log).0
+}
+
+/// Same as [`run_sccp`], also returning the `old_block -> new_block` mapping
+/// (`BlockId(u32::MAX)` for pruned blocks) whenever CFG pruning/renumbering ran.
+pub(crate) fn run_sccp_with_block_map(
+    ir: &mut IrFunction,
+    rf: &RegisterFile,
+    rodata: Option<&RodataImage<'_>>,
+    opts: &SccpOptions,
+    log: &mut ExplainLog,
+) -> (SccpStats, Option<Vec<BlockId>>) {
     let mut stats = SccpStats::default();
     if !ir.is_ssa || ir.blocks.is_empty() {
-        return stats;
+        return (stats, None);
     }
 
     let n_blocks = ir.blocks.len();
@@ -624,16 +636,18 @@ pub fn run_sccp(
     }
 
     // 5. Prune unreachable blocks, dead CFG predecessor edges, and trivial Phis.
+    let mut block_map = None;
     if cfg_changed {
-        let (pruned, trivial_phis) = prune_unreachable_cfg(ir, rf, log);
+        let (pruned, trivial_phis, old_to_new) = prune_unreachable_cfg(ir, rf, log);
         stats.blocks_pruned += pruned;
         stats.phis_folded += trivial_phis;
         if pruned > 0 || trivial_phis > 0 {
             stats.changed = true;
         }
+        block_map = Some(old_to_new);
     }
 
-    stats
+    (stats, block_map)
 }
 
 #[inline]
@@ -937,10 +951,10 @@ fn prune_unreachable_cfg(
     ir: &mut IrFunction,
     rf: &RegisterFile,
     log: &mut ExplainLog,
-) -> (usize, usize) {
+) -> (usize, usize, Vec<BlockId>) {
     let old_n = ir.blocks.len();
     if old_n == 0 {
-        return (0, 0);
+        return (0, 0, Vec::new());
     }
 
     // Build outgoing block edges from current terminators.
@@ -1201,7 +1215,7 @@ fn prune_unreachable_cfg(
     }
 
     ir.blocks = new_blocks;
-    (pruned_blocks, trivial_phis_folded)
+    (pruned_blocks, trivial_phis_folded, old_to_new)
 }
 
 fn resolve_alias_sccp(alias: &mut [ValId], mut cur: ValId) -> ValId {

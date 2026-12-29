@@ -10,7 +10,15 @@ use crate::op::{
     ValId,
 };
 use crate::storage::{AddrSpace, RegisterFile, Storage};
+use fg_core::Va;
 use std::fmt::Write;
+
+/// Optional callback resolving a virtual address to a display symbol name.
+///
+/// The second argument is `true` for code targets (`CallTarget::Direct` and
+/// `JumpTarget::Va`) and `false` for constant RAM addresses in `Op::Load` /
+/// `Op::Store`.
+pub type SymbolResolver<'a> = &'a dyn Fn(Va, bool) -> Option<String>;
 
 /// Formatting options for IR text output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +71,15 @@ pub fn format_lifted_insn(
     };
     for block in &lifted.blocks {
         let _ = writeln!(out, "L{}:", block.label.0);
-        format_block_insts(&mut out, &block.insts, &lifted.arena, regs, opts, &inlined);
+        format_block_insts(
+            &mut out,
+            &block.insts,
+            &lifted.arena,
+            regs,
+            opts,
+            &inlined,
+            None,
+        );
     }
     out
 }
@@ -76,6 +92,18 @@ pub fn format_inst(
     regs: &RegisterFile,
     opts: &FormatOptions,
 ) -> String {
+    format_inst_with(vid, arena, regs, opts, None)
+}
+
+/// Formats a single instruction `vid` from `arena` deterministically with
+/// optional symbol resolution.
+pub fn format_inst_with(
+    vid: ValId,
+    arena: &IrArena,
+    regs: &RegisterFile,
+    opts: &FormatOptions,
+    sym: Option<SymbolResolver<'_>>,
+) -> String {
     let Some(inst) = arena.inst(vid) else {
         return format!("<invalid v{}>", vid.0);
     };
@@ -83,7 +111,7 @@ pub fn format_inst(
         fold_single_use_temps: false,
         ..*opts
     };
-    let expr = format_op(inst.op, inst.width, arena, regs, &flat_opts, &[]);
+    let expr = format_op(inst.op, inst.width, arena, regs, &flat_opts, &[], sym);
     if inst.width.is_void() {
         expr
     } else {
@@ -93,12 +121,46 @@ pub fn format_inst(
 
 /// Formats an [`IrFunction`] deterministically.
 pub fn format_function(ir: &IrFunction, regs: &RegisterFile, opts: &FormatOptions) -> String {
+    format_function_with(ir, regs, opts, None)
+}
+
+/// Formats an [`IrFunction`] deterministically with optional symbol resolution.
+pub fn format_function_with(
+    ir: &IrFunction,
+    regs: &RegisterFile,
+    opts: &FormatOptions,
+    sym: Option<SymbolResolver<'_>>,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
         "fn 0x{:x} ({:?}, ssa={}, ptr={}):",
         ir.entry.0, ir.tier, ir.is_ssa, ir.ptr_width
     );
+    format_body_into(&mut out, ir, regs, opts, sym);
+    out
+}
+
+/// Formats the stack-slot declarations and basic blocks of an [`IrFunction`]
+/// without the leading `fn 0x...` header line.
+pub fn format_body_with(
+    ir: &IrFunction,
+    regs: &RegisterFile,
+    opts: &FormatOptions,
+    sym: Option<SymbolResolver<'_>>,
+) -> String {
+    let mut out = String::new();
+    format_body_into(&mut out, ir, regs, opts, sym);
+    out
+}
+
+fn format_body_into(
+    out: &mut String,
+    ir: &IrFunction,
+    regs: &RegisterFile,
+    opts: &FormatOptions,
+    sym: Option<SymbolResolver<'_>>,
+) {
     for slot in &ir.stack_slots {
         let _ = writeln!(
             out,
@@ -121,9 +183,16 @@ pub fn format_function(ir: &IrFunction, regs: &RegisterFile, opts: &FormatOption
             let _ = write!(out, " (preds: {})", preds.join(", "));
         }
         out.push_str(":\n");
-        format_block_insts(&mut out, &block.insts, &ir.arena, regs, opts, &inlined);
+        format_block_insts(
+            &mut *out,
+            &block.insts,
+            &ir.arena,
+            regs,
+            opts,
+            &inlined,
+            sym,
+        );
     }
-    out
 }
 
 /// Computes the exact set of instructions that will be inlined into their sole
@@ -216,6 +285,7 @@ fn format_block_insts(
     regs: &RegisterFile,
     opts: &FormatOptions,
     inlined: &[bool],
+    sym: Option<SymbolResolver<'_>>,
 ) {
     for &vid in insts {
         let Some(inst) = arena.inst(vid) else {
@@ -229,7 +299,7 @@ fn format_block_insts(
         if !inst.width.is_void() {
             let _ = write!(out, "v{} = ", vid.0);
         }
-        let expr = format_op(inst.op, inst.width, arena, regs, opts, inlined);
+        let expr = format_op(inst.op, inst.width, arena, regs, opts, inlined, sym);
         out.push_str(&expr);
         if opts.show_origins
             && let Some(origin) = arena.origin(vid)
@@ -274,18 +344,27 @@ fn fmt_space(space: AddrSpace) -> &'static str {
     }
 }
 
+fn fmt_va_with_sym(va: Va, is_code_target: bool, sym: Option<SymbolResolver<'_>>) -> String {
+    if let Some(name) = sym.and_then(|resolve| resolve(va, is_code_target)) {
+        format!("0x{:x} <{name}>", va.0)
+    } else {
+        format!("0x{:x}", va.0)
+    }
+}
+
 fn fmt_target(
     t: JumpTarget,
     arena: &IrArena,
     regs: &RegisterFile,
     opts: &FormatOptions,
     inlined: &[bool],
+    sym: Option<SymbolResolver<'_>>,
 ) -> String {
     match t {
-        JumpTarget::Va(va) => format!("0x{:x}", va.0),
+        JumpTarget::Va(va) => fmt_va_with_sym(va, true, sym),
         JumpTarget::Block(b) => format!("bb{}", b.0),
         JumpTarget::Local(l) => format!("L{}", l.0),
-        JumpTarget::Indirect(v) => fmt_val(v, arena, regs, opts, inlined),
+        JumpTarget::Indirect(v) => fmt_val(v, arena, regs, opts, inlined, sym),
     }
 }
 
@@ -295,18 +374,39 @@ fn fmt_val(
     regs: &RegisterFile,
     opts: &FormatOptions,
     inlined: &[bool],
+    sym: Option<SymbolResolver<'_>>,
 ) -> String {
     if opts.fold_single_use_temps
         && is_inlined(vid, inlined)
         && let Some(inst) = arena.inst(vid)
     {
-        let inner = format_op(inst.op, inst.width, arena, regs, opts, inlined);
+        let inner = format_op(inst.op, inst.width, arena, regs, opts, inlined, sym);
         if matches!(inst.op, Op::Const(_) | Op::Const128(_) | Op::Undef) {
             return inner;
         }
         return format!("({inner})");
     }
     format!("v{}", vid.0)
+}
+
+fn fmt_mem_addr(
+    addr: ValId,
+    space: AddrSpace,
+    arena: &IrArena,
+    regs: &RegisterFile,
+    opts: &FormatOptions,
+    inlined: &[bool],
+    sym: Option<SymbolResolver<'_>>,
+) -> String {
+    let base = fmt_val(addr, arena, regs, opts, inlined, sym);
+    if space == AddrSpace::Ram
+        && let Some(inst) = arena.inst(addr)
+        && let Op::Const(c) = inst.op
+        && let Some(name) = sym.and_then(|resolve| resolve(Va(c), false))
+    {
+        return format!("{base} <{name}>");
+    }
+    base
 }
 
 fn fmt_width_suffix(w: crate::storage::Width, opts: &FormatOptions) -> String {
@@ -381,9 +481,10 @@ fn format_op(
     regs: &RegisterFile,
     opts: &FormatOptions,
     inlined: &[bool],
+    sym: Option<SymbolResolver<'_>>,
 ) -> String {
     let ws = fmt_width_suffix(width, opts);
-    let v = |id: ValId| fmt_val(id, arena, regs, opts, inlined);
+    let v = |id: ValId| fmt_val(id, arena, regs, opts, inlined, sym);
     match op {
         Op::Const(c) => format!("0x{c:x}{ws}"),
         Op::Const128(id) => match arena.const128(id) {
@@ -506,7 +607,11 @@ fn format_op(
                 fg_core::Endian::Little => "le",
                 fg_core::Endian::Big => "be",
             };
-            format!("load.{e}{ws} {}[{}]", fmt_space(space), v(addr))
+            format!(
+                "load.{e}{ws} {}[{}]",
+                fmt_space(space),
+                fmt_mem_addr(addr, space, arena, regs, opts, inlined, sym)
+            )
         }
         Op::Store {
             addr,
@@ -518,7 +623,12 @@ fn format_op(
                 fg_core::Endian::Little => "le",
                 fg_core::Endian::Big => "be",
             };
-            format!("store.{e} {}[{}], {}", fmt_space(space), v(addr), v(val))
+            format!(
+                "store.{e} {}[{}], {}",
+                fmt_space(space),
+                fmt_mem_addr(addr, space, arena, regs, opts, inlined, sym),
+                v(val)
+            )
         }
         Op::Write { dst, val } => format!("{} = {}", fmt_storage(dst, regs), v(val)),
         Op::Phi(args) => {
@@ -528,7 +638,7 @@ fn format_op(
         Op::Call(id) => match arena.call(id) {
             Some(call) => {
                 let tgt = match call.target {
-                    CallTarget::Direct(va) => format!("0x{:x}", va.0),
+                    CallTarget::Direct(va) => fmt_va_with_sym(va, true, sym),
                     CallTarget::Indirect(t) => v(t),
                 };
                 let arg_vals = arena.args(call.args);
@@ -575,13 +685,13 @@ fn format_op(
             None => format!("<bad intrinsic {}>", id.0),
         },
         Op::Trap(k) => format!("trap {}", fmt_trap(k)),
-        Op::Jump(t) => format!("jump {}", fmt_target(t, arena, regs, opts, inlined)),
+        Op::Jump(t) => format!("jump {}", fmt_target(t, arena, regs, opts, inlined, sym)),
         Op::Branch(id) => match arena.branch(id) {
             Some(br) => format!(
                 "branch {}, {}, {}",
                 v(br.cond),
-                fmt_target(br.taken, arena, regs, opts, inlined),
-                fmt_target(br.fallthrough, arena, regs, opts, inlined)
+                fmt_target(br.taken, arena, regs, opts, inlined, sym),
+                fmt_target(br.fallthrough, arena, regs, opts, inlined, sym)
             ),
             None => format!("<bad branch {}>", id.0),
         },
@@ -597,5 +707,89 @@ fn format_op(
             None => format!("<bad switch {}>", id.0),
         },
         Op::Ret => "ret".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::Origin;
+    use crate::op::{ArgRange, CallData, StorageRange, VaSpan};
+    use crate::pass::{PassId, Tier};
+    use crate::storage::Width;
+    use fg_core::Endian;
+
+    #[test]
+    fn format_with_symbol_resolver_annotates_calls_jumps_and_loads() {
+        let mut ir = IrFunction::new(Va(0x401000), Tier::Mir, true, Width::W64, Endian::Little);
+        let pass = ir.arena.intern_pass(PassId::LIFT);
+        let orig = Origin {
+            insns: VaSpan::One(Va(0x401000)),
+            pass,
+            rewrite_of: None,
+        };
+        let bb0 = ir.push_block(Some(Va(0x401000)), Vec::new());
+        let addr = ir.arena.push(Op::Const(0x404020), Width::W64, orig);
+        let load = ir.arena.push(
+            Op::Load {
+                addr,
+                space: AddrSpace::Ram,
+                endian: Endian::Little,
+            },
+            Width::W64,
+            orig,
+        );
+        let args = ir.arena.push_args(&[load]);
+        let call_id = ir.arena.push_call(CallData {
+            target: CallTarget::Direct(Va(0x401030)),
+            args,
+            arg_storages: StorageRange::EMPTY,
+            rets: ArgRange::EMPTY,
+            ret_storages: StorageRange::EMPTY,
+            sp_val: None,
+            conv: Some("sysv-amd64"),
+        });
+        let call = ir.arena.push(Op::Call(call_id), Width::VOID, orig);
+        let tail = ir
+            .arena
+            .push(Op::Jump(JumpTarget::Va(Va(0x401050))), Width::VOID, orig);
+        ir.blocks[bb0.0 as usize]
+            .insts
+            .extend_from_slice(&[addr, load, call, tail]);
+
+        let regs = RegisterFile {
+            regs: &[],
+            flags: &[],
+            sp: Some(crate::Reg(0)),
+            fp: None,
+            ptr_width: Width::W64,
+            endian: Endian::Little,
+            call_pushes_ret_addr: true,
+            slot_table: &[],
+        };
+        let resolver = |va: Va, is_code: bool| -> Option<String> {
+            match (va.0, is_code) {
+                (0x401030, true) => Some("puts@plt".into()),
+                (0x401050, true) => Some("exit@plt".into()),
+                (0x404020, false) => Some("g_msg".into()),
+                _ => None,
+            }
+        };
+
+        let plain = format_function(&ir, &regs, &FormatOptions::default());
+        assert!(!plain.contains("<puts@plt>"));
+        assert!(!plain.contains("<g_msg>"));
+
+        let sym = format_function_with(&ir, &regs, &FormatOptions::default(), Some(&resolver));
+        assert!(sym.contains("load.le.i64 [v0 <g_msg>]"), "{sym}");
+        assert!(
+            sym.contains("call<sysv-amd64> 0x401030 <puts@plt>(v1)"),
+            "{sym}"
+        );
+        assert!(sym.contains("jump 0x401050 <exit@plt>"), "{sym}");
+
+        let body = format_body_with(&ir, &regs, &FormatOptions::default(), Some(&resolver));
+        assert!(!body.starts_with("fn 0x"), "{body}");
+        assert!(body.contains("bb0 @0x401000:"), "{body}");
     }
 }

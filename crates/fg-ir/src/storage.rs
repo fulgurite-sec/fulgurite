@@ -164,7 +164,7 @@ pub struct StackSlotId(pub u32);
 /// and `ZExt` on the full-width register so SSA never encounters hidden
 /// partial-register aliasing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Storage {
     /// Full-width architectural register.
     Reg(Reg),

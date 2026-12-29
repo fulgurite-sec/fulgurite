@@ -123,7 +123,7 @@ impl StorageRange {
 /// Compact representation of zero, one, or many source machine-instruction
 /// addresses attached to an IR node's origin.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum VaSpan {
     /// Synthetic node not tied to a machine instruction.
     #[default]
@@ -235,7 +235,7 @@ pub enum TrapKind {
 
 /// Destination of a [`Op::Jump`] or [`BranchData`] edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum JumpTarget {
     /// Virtual address of a machine instruction (before block linking).
     Va(Va),
@@ -249,7 +249,7 @@ pub enum JumpTarget {
 
 /// Target of a [`CallData`] transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum CallTarget {
     /// Direct call to a statically known virtual address.
     Direct(Va),
