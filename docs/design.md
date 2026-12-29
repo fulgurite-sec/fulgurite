@@ -96,6 +96,8 @@ learn which questions to ask.
 - Swift and Objective-C language frontends.
 - Defeating commercial virtualising protectors (VMProtect/Themida) automatically. v1 provides the *tools* (traces, symbolic queries, custom passes), not a one-click unpacker.
 
+> **Planned (not built yet) — malware sample analysis and deobfuscation:** Handling hostile/packed malware samples and running opt-in deobfuscation passes (control-flow unflattening, opaque-predicate removal, MBA simplification, junk elimination; see §10.10, §16.6, §21.8) are core planned features of Fulgurite. They are intentionally deferred until the IR, decompiler, and dynamic foundations (M2–M4) are solid (scheduled for M6+).
+
 ### 0.4 Design principles
 
 1. **Visible, explainable, reversible.** If the tool guessed, it says so, says why, and lets you undo it.
