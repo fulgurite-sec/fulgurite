@@ -313,7 +313,9 @@ pub static X86_32_CONVS: &[CallingConvention] = &[
 
 // --- Helper register IDs ---
 
+const RAX: Reg = Reg(Register::RAX as u16);
 const RCX: Reg = Reg(Register::RCX as u16);
+const RDX: Reg = Reg(Register::RDX as u16);
 const RSP: Reg = Reg(Register::RSP as u16);
 const RBP: Reg = Reg(Register::RBP as u16);
 const RSI: Reg = Reg(Register::RSI as u16);
@@ -1010,6 +1012,72 @@ fn mem_addr_space(instr: &Instruction) -> Option<AddrSpace> {
     }
 }
 
+/// Pure validation helper: true iff `compute_ea` will succeed without emitting any IR.
+fn valid_ea(instr: &Instruction, bitness: u32) -> bool {
+    if mem_addr_space(instr).is_none() {
+        return false;
+    }
+    if instr.is_ip_rel_memory_operand() {
+        return true;
+    }
+    let base = instr.memory_base();
+    let index = instr.memory_index();
+    if base == Register::None && index == Register::None {
+        return true;
+    }
+    let addr_bits = if base != Register::None {
+        base.size() * 8
+    } else {
+        index.size() * 8
+    };
+    if addr_bits != 32 && addr_bits != 64 {
+        return false;
+    }
+    if addr_bits == 64 && bitness == 32 {
+        return false;
+    }
+    if base != Register::None && full_gpr(base, bitness).is_none() {
+        return false;
+    }
+    if index != Register::None && full_gpr(index, bitness).is_none() {
+        return false;
+    }
+    if base != Register::None && index != Register::None && base.size() != index.size() {
+        return false;
+    }
+    true
+}
+
+/// Pure validation helper: true iff operand `op` can be read/written as a GPR, memory, or immediate.
+fn can_access_gpr_op(instr: &Instruction, op: u32, bitness: u32) -> bool {
+    match instr.op_kind(op) {
+        OpKind::Register => {
+            let r = instr.op_register(op);
+            full_gpr(r, bitness).is_some() && reg_width(r).is_some()
+        }
+        OpKind::Memory => valid_ea(instr, bitness) && mem_width(instr).is_some(),
+        OpKind::Immediate8
+        | OpKind::Immediate8_2nd
+        | OpKind::Immediate16
+        | OpKind::Immediate32
+        | OpKind::Immediate64
+        | OpKind::Immediate8to16
+        | OpKind::Immediate8to32
+        | OpKind::Immediate8to64
+        | OpKind::Immediate32to64 => true,
+        _ => false,
+    }
+}
+
+/// Pure validation helper: true iff operand `op` can be read/written as an exact XMM reg or memory.
+fn can_access_xmm_op(instr: &Instruction, op: u32, bitness: u32) -> bool {
+    match instr.op_kind(op) {
+        OpKind::Register => xmm_exact_reg(instr.op_register(op), bitness).is_some(),
+        OpKind::Memory => valid_ea(instr, bitness),
+        _ => false,
+    }
+}
+
 fn compute_ea(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> Option<(ValId, AddrSpace)> {
     let space = mem_addr_space(instr)?;
     let pw = full_width(bitness);
@@ -1281,6 +1349,9 @@ fn pop_val(b: &mut LirBuilder, width: Width, bitness: u32) -> ValId {
 // --- Data movement ---
 
 fn lift_mov(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1291,6 +1362,9 @@ fn lift_mov(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_mov_ext(instr: &Instruction, bitness: u32, b: &mut LirBuilder, signed: bool) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let (Some(dw), Some(sw)) = (op_width(instr, 0), op_width(instr, 1)) else {
         return false;
     };
@@ -1308,6 +1382,9 @@ fn lift_mov_ext(instr: &Instruction, bitness: u32, b: &mut LirBuilder, signed: b
 }
 
 fn lift_lea(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !valid_ea(instr, bitness) {
+        return false;
+    }
     let (Some(dw), Some((ea, _))) = (op_width(instr, 0), compute_ea(instr, bitness, b)) else {
         return false;
     };
@@ -1323,6 +1400,9 @@ fn lift_lea(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_xchg(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1353,7 +1433,7 @@ fn lift_xchg(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_bswap(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
-    if instr.op_kind(0) != OpKind::Register {
+    if instr.op_kind(0) != OpKind::Register || !can_access_gpr_op(instr, 0, bitness) {
         return false;
     }
     let r = instr.op_register(0);
@@ -1371,6 +1451,9 @@ fn lift_bswap(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_movbe(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1382,7 +1465,10 @@ fn lift_movbe(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_cmov(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
-    if instr.op_kind(0) != OpKind::Register {
+    if instr.op_kind(0) != OpKind::Register
+        || !can_access_gpr_op(instr, 0, bitness)
+        || !can_access_gpr_op(instr, 1, bitness)
+    {
         return false;
     }
     let dst = instr.op_register(0);
@@ -1405,6 +1491,9 @@ fn lift_cmov(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_setcc(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) {
+        return false;
+    }
     let Some(cond) = eval_cc(b, instr.condition_code()) else {
         return false;
     };
@@ -1434,6 +1523,9 @@ fn lift_sign_split(b: &mut LirBuilder, bitness: u32, src: Register, dst: Registe
 // --- Stack & flags ---
 
 fn lift_push(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) {
+        return false;
+    }
     let push_w = match instr.op_kind(0) {
         OpKind::Immediate8to16 | OpKind::Immediate16 => Width::W16,
         OpKind::Immediate8to32 | OpKind::Immediate32 => Width::W32,
@@ -1451,6 +1543,9 @@ fn lift_push(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_pop(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1647,6 +1742,9 @@ fn lift_add_sub(
     kind: AluKind,
     write_dst: bool,
 ) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1708,6 +1806,9 @@ fn lift_add_sub(
 }
 
 fn lift_inc_dec(instr: &Instruction, bitness: u32, b: &mut LirBuilder, is_dec: bool) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1746,6 +1847,9 @@ fn lift_inc_dec(instr: &Instruction, bitness: u32, b: &mut LirBuilder, is_dec: b
 }
 
 fn lift_neg(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1795,6 +1899,9 @@ fn lift_logic(
     kind: LogicKind,
     write_dst: bool,
 ) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1842,6 +1949,9 @@ fn lift_logic(
 }
 
 fn lift_not(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1863,6 +1973,9 @@ fn lift_not(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_mul(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -1907,6 +2020,11 @@ fn lift_mul(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_imul(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    for i in 0..instr.op_count() {
+        if !can_access_gpr_op(instr, i, bitness) {
+            return false;
+        }
+    }
     match instr.op_count() {
         1 => {
             let Some(w) = op_width(instr, 0) else {
@@ -1992,6 +2110,9 @@ fn lift_imul(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_div(instr: &Instruction, bitness: u32, b: &mut LirBuilder, signed: bool) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2074,6 +2195,9 @@ fn lift_div(instr: &Instruction, bitness: u32, b: &mut LirBuilder, signed: bool)
 }
 
 fn lift_xadd(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2115,6 +2239,9 @@ fn lift_xadd(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_cmpxchg(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2145,19 +2272,46 @@ fn lift_cmpxchg(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
     let cf = b.carry_sub(acc, dst);
     let of = b.overflow_sub(acc, dst);
     let eq = b.eq(acc, dst);
-    let new_dst = b.select(eq, src, dst);
-    let new_acc = b.select(eq, acc, dst);
-    match mem_ea {
-        Some((ea, space)) => {
-            b.store(ea, new_dst, space);
-        }
-        None => {
-            if !write_op(instr, 0, new_dst, bitness, b) {
-                return false;
+    if w == Width::W32 && bitness == 64 {
+        // On x86-64, 32-bit cmpxchg zero-extends only the register actually written:
+        // dst on equal, rax on unequal.
+        let old_rax64 = b.read_reg(RAX, Width::W64);
+        match mem_ea {
+            Some((ea, space)) => {
+                let new_dst = b.select(eq, src, dst);
+                b.store(ea, new_dst, space);
+                let dst64 = b.zext(dst, Width::W64);
+                let new_rax64 = b.select(eq, old_rax64, dst64);
+                b.write_reg(RAX, new_rax64);
+            }
+            None => {
+                let full_dst = full_gpr(instr.op_register(0), 64).unwrap();
+                let old_dst64 = b.read_reg(full_dst, Width::W64);
+                let src64 = b.zext(src, Width::W64);
+                let new_dst64 = b.select(eq, src64, old_dst64);
+                b.write_reg(full_dst, new_dst64);
+                if full_dst != RAX {
+                    let dst64 = b.zext(dst, Width::W64);
+                    let new_rax64 = b.select(eq, old_rax64, dst64);
+                    b.write_reg(RAX, new_rax64);
+                }
             }
         }
+    } else {
+        let new_dst = b.select(eq, src, dst);
+        let new_acc = b.select(eq, acc, dst);
+        match mem_ea {
+            Some((ea, space)) => {
+                b.store(ea, new_dst, space);
+            }
+            None => {
+                if !write_op(instr, 0, new_dst, bitness, b) {
+                    return false;
+                }
+            }
+        }
+        write_gpr(b, acc_reg, new_acc, bitness);
     }
-    write_gpr(b, acc_reg, new_acc, bitness);
     b.write_flag(CF, cf);
     b.write_flag(OF, of);
     write_af_arith(b, acc, dst, diff);
@@ -2172,7 +2326,7 @@ fn lift_cmpxchg_wide(
     hw: Width,
     fw: Width,
 ) -> bool {
-    if instr.op_kind(0) != OpKind::Memory {
+    if instr.op_kind(0) != OpKind::Memory || !valid_ea(instr, bitness) {
         return false;
     }
     let Some((ea, space)) = compute_ea(instr, bitness, b) else {
@@ -2194,11 +2348,23 @@ fn lift_cmpxchg_wide(
     let dst_lo = b.trunc(dst, hw);
     let dst_hi = b.extract(dst, hw.bits(), hw);
     let new_dst = b.select(eq, src, dst);
-    let new_lo = b.select(eq, lo_a, dst_lo);
-    let new_hi = b.select(eq, hi_d, dst_hi);
     b.store(ea, new_dst, space);
-    write_gpr(b, r_a, new_lo, bitness);
-    write_gpr(b, r_d, new_hi, bitness);
+    if hw == Width::W32 && bitness == 64 {
+        // Only zero-extend RAX/RDX when the comparison fails and loads them.
+        let old_rax64 = b.read_reg(RAX, Width::W64);
+        let old_rdx64 = b.read_reg(RDX, Width::W64);
+        let dst_lo64 = b.zext(dst_lo, Width::W64);
+        let dst_hi64 = b.zext(dst_hi, Width::W64);
+        let new_rax64 = b.select(eq, old_rax64, dst_lo64);
+        let new_rdx64 = b.select(eq, old_rdx64, dst_hi64);
+        b.write_reg(RAX, new_rax64);
+        b.write_reg(RDX, new_rdx64);
+    } else {
+        let new_lo = b.select(eq, lo_a, dst_lo);
+        let new_hi = b.select(eq, hi_d, dst_hi);
+        write_gpr(b, r_a, new_lo, bitness);
+        write_gpr(b, r_d, new_hi, bitness);
+    }
     b.write_flag(ZF, eq);
     true
 }
@@ -2229,6 +2395,9 @@ fn read_shift_count(
 }
 
 fn lift_shift(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: ShiftKind) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2322,6 +2491,9 @@ fn lift_shift(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: Shift
 }
 
 fn lift_rotate(instr: &Instruction, bitness: u32, b: &mut LirBuilder, is_right: bool) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2388,6 +2560,9 @@ fn lift_rotate_carry(
     b: &mut LirBuilder,
     is_right: bool,
 ) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2456,6 +2631,12 @@ fn lift_double_shift(
     b: &mut LirBuilder,
     is_right: bool,
 ) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness)
+        || !can_access_gpr_op(instr, 1, bitness)
+        || !can_access_gpr_op(instr, 2, bitness)
+    {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2573,6 +2754,9 @@ enum BtKind {
 }
 
 fn lift_bt(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: BtKind) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2664,6 +2848,9 @@ fn lift_bt(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: BtKind) 
 }
 
 fn lift_bit_scan(instr: &Instruction, bitness: u32, b: &mut LirBuilder, reverse: bool) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2679,14 +2866,27 @@ fn lift_bit_scan(instr: &Instruction, bitness: u32, b: &mut LirBuilder, reverse:
     } else {
         b.ctz(src)
     };
-    let undef_w = b.undef(w);
-    let res = b.select(is_zero, undef_w, idx);
     b.write_flag(ZF, is_zero);
     undef_flags(b, &[CF, OF, SF, AF, PF]);
+    if w == Width::W32 && bitness == 64 && instr.op_kind(0) == OpKind::Register {
+        // On x86-64, 32-bit bsf/bsr with src == 0 leaves dst[63:32] unchanged
+        // (mark all 64 bits Undef rather than ZExt-ing a 32-bit Undef).
+        let full = full_gpr(instr.op_register(0), 64).unwrap();
+        let idx64 = b.zext(idx, Width::W64);
+        let undef64 = b.undef(Width::W64);
+        let res64 = b.select(is_zero, undef64, idx64);
+        b.write_reg(full, res64);
+        return true;
+    }
+    let undef_w = b.undef(w);
+    let res = b.select(is_zero, undef_w, idx);
     write_op(instr, 0, res, bitness, b)
 }
 
 fn lift_cnt_zero(instr: &Instruction, bitness: u32, b: &mut LirBuilder, leading: bool) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2704,6 +2904,9 @@ fn lift_cnt_zero(instr: &Instruction, bitness: u32, b: &mut LirBuilder, leading:
 }
 
 fn lift_popcnt(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2724,6 +2927,12 @@ fn lift_popcnt(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_andn(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness)
+        || !can_access_gpr_op(instr, 1, bitness)
+        || !can_access_gpr_op(instr, 2, bitness)
+    {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2748,6 +2957,12 @@ fn lift_andn(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_bextr(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness)
+        || !can_access_gpr_op(instr, 1, bitness)
+        || !can_access_gpr_op(instr, 2, bitness)
+    {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2789,6 +3004,9 @@ enum BmiUnary {
 }
 
 fn lift_bmi_unary(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: BmiUnary) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2823,6 +3041,12 @@ fn lift_bmi_unary(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: B
 }
 
 fn lift_bzhi(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness)
+        || !can_access_gpr_op(instr, 1, bitness)
+        || !can_access_gpr_op(instr, 2, bitness)
+    {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2855,6 +3079,12 @@ fn lift_bzhi(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_mulx(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness)
+        || !can_access_gpr_op(instr, 1, bitness)
+        || !can_access_gpr_op(instr, 2, bitness)
+    {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2876,6 +3106,12 @@ fn lift_mulx(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_rorx(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness)
+        || !can_access_gpr_op(instr, 1, bitness)
+        || !can_access_gpr_op(instr, 2, bitness)
+    {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2889,6 +3125,12 @@ fn lift_rorx(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_shiftx(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: ShiftKind) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness)
+        || !can_access_gpr_op(instr, 1, bitness)
+        || !can_access_gpr_op(instr, 2, bitness)
+    {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2910,6 +3152,9 @@ fn lift_shiftx(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: Shif
 }
 
 fn lift_adx(instr: &Instruction, bitness: u32, b: &mut LirBuilder, flag: FlagId) -> bool {
+    if !can_access_gpr_op(instr, 0, bitness) || !can_access_gpr_op(instr, 1, bitness) {
+        return false;
+    }
     let Some(w) = op_width(instr, 0) else {
         return false;
     };
@@ -2932,13 +3177,13 @@ fn lift_adx(instr: &Instruction, bitness: u32, b: &mut LirBuilder, flag: FlagId)
 
 fn lift_jmp(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
     match instr.op_kind(0) {
-        OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64 => {
+        OpKind::NearBranch32 | OpKind::NearBranch64 => {
             b.jump(JumpTarget::Va(Va(instr.near_branch_target())));
             true
         }
         OpKind::Register | OpKind::Memory => {
             let pw = full_width(bitness);
-            if op_width(instr, 0) != Some(pw) {
+            if !can_access_gpr_op(instr, 0, bitness) || op_width(instr, 0) != Some(pw) {
                 return false;
             }
             let Some(t) = read_op(instr, 0, pw, bitness, b) else {
@@ -2952,6 +3197,9 @@ fn lift_jmp(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_jcc(instr: &Instruction, b: &mut LirBuilder) -> bool {
+    if instr.op_kind(0) == OpKind::NearBranch16 {
+        return false;
+    }
     let Some(cond) = eval_cc(b, instr.condition_code()) else {
         return false;
     };
@@ -2962,6 +3210,9 @@ fn lift_jcc(instr: &Instruction, b: &mut LirBuilder) -> bool {
 }
 
 fn lift_jrcxz(instr: &Instruction, bitness: u32, b: &mut LirBuilder, cw: Width) -> bool {
+    if instr.op_kind(0) == OpKind::NearBranch16 {
+        return false;
+    }
     let r = match cw {
         Width::W16 => Register::CX,
         Width::W32 => Register::ECX,
@@ -2989,13 +3240,27 @@ enum LoopKind {
 }
 
 fn lift_loop(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: LoopKind) -> bool {
-    let cr = if bitness == 64 {
-        Register::RCX
-    } else {
-        Register::ECX
+    if instr.op_kind(0) == OpKind::NearBranch16 {
+        return false;
+    }
+    let (cr, cw) = match instr.code() {
+        Code::Loop_rel8_64_RCX | Code::Loope_rel8_64_RCX | Code::Loopne_rel8_64_RCX => {
+            (Register::RCX, Width::W64)
+        }
+        Code::Loop_rel8_64_ECX
+        | Code::Loope_rel8_64_ECX
+        | Code::Loopne_rel8_64_ECX
+        | Code::Loop_rel8_32_ECX
+        | Code::Loope_rel8_32_ECX
+        | Code::Loopne_rel8_32_ECX => (Register::ECX, Width::W32),
+        Code::Loop_rel8_32_CX | Code::Loope_rel8_32_CX | Code::Loopne_rel8_32_CX => {
+            (Register::CX, Width::W16)
+        }
+        _ => return false,
     };
-    let cw = full_width(bitness);
-    let c = read_gpr(b, cr, bitness).unwrap();
+    let Some(c) = read_gpr(b, cr, bitness) else {
+        return false;
+    };
     let one = b.const_u64(cw, 1);
     let nc = b.sub(c, one);
     write_gpr(b, cr, nc, bitness);
@@ -3024,14 +3289,14 @@ fn lift_loop(instr: &Instruction, bitness: u32, b: &mut LirBuilder, kind: LoopKi
 fn lift_call(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
     let pw = full_width(bitness);
     match instr.op_kind(0) {
-        OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64 => {
+        OpKind::NearBranch32 | OpKind::NearBranch64 => {
             let ret_addr = b.const_u64(pw, instr.next_ip());
             push_val(b, ret_addr, bitness);
             b.call_direct(Va(instr.near_branch_target()));
             true
         }
         OpKind::Register | OpKind::Memory => {
-            if op_width(instr, 0) != Some(pw) {
+            if !can_access_gpr_op(instr, 0, bitness) || op_width(instr, 0) != Some(pw) {
                 return false;
             }
             let Some(t) = read_op(instr, 0, pw, bitness, b) else {
@@ -3079,6 +3344,12 @@ fn lift_string(
 ) -> bool {
     if (0..instr.op_count())
         .any(|i| matches!(instr.op_kind(i), OpKind::MemoryESDI | OpKind::MemorySegSI))
+    {
+        return false;
+    }
+    if bitness == 64
+        && (0..instr.op_count())
+            .any(|i| matches!(instr.op_kind(i), OpKind::MemoryESEDI | OpKind::MemorySegESI))
     {
         return false;
     }
@@ -3207,12 +3478,24 @@ fn lift_mov_scalar_fp(instr: &Instruction, bitness: u32, b: &mut LirBuilder, w: 
         return false;
     }
     if is_vex(instr) {
+        if !can_access_xmm_op(instr, 0, bitness)
+            || !can_access_xmm_op(instr, 1, bitness)
+            || !can_access_xmm_op(instr, 2, bitness)
+            || instr.op_kind(0) != OpKind::Register
+            || instr.op_kind(1) != OpKind::Register
+            || instr.op_kind(2) != OpKind::Register
+        {
+            return false;
+        }
         let dst = instr.op_register(0);
         let src1 = instr.op_register(1);
         let Some(src2) = read_xmm_low(b, instr.op_register(2), w, bitness) else {
             return false;
         };
         return write_xmm_merge_src(b, dst, src1, src2, bitness);
+    }
+    if !can_access_xmm_op(instr, 0, bitness) || !can_access_xmm_op(instr, 1, bitness) {
+        return false;
     }
     match (instr.op_kind(0), instr.op_kind(1)) {
         (OpKind::Register, OpKind::Register) => {
@@ -3244,6 +3527,19 @@ fn lift_mov_scalar_fp(instr: &Instruction, bitness: u32, b: &mut LirBuilder, w: 
 
 fn lift_movdq(instr: &Instruction, bitness: u32, b: &mut LirBuilder, w: Width) -> bool {
     if has_evex_decorators(instr) {
+        return false;
+    }
+    // Validate BOTH operands before emitting any IR (prevents partial loads on MMX/invalid operands).
+    let valid_op = |op: u32| match instr.op_kind(op) {
+        OpKind::Register => {
+            let r = instr.op_register(op);
+            xmm_exact_reg(r, bitness).is_some()
+                || (full_gpr(r, bitness).is_some() && reg_width(r).is_some())
+        }
+        OpKind::Memory => valid_ea(instr, bitness),
+        _ => false,
+    };
+    if !valid_op(0) || !valid_op(1) {
         return false;
     }
     match (instr.op_kind(0), instr.op_kind(1)) {
@@ -3306,7 +3602,10 @@ fn lift_movdq(instr: &Instruction, bitness: u32, b: &mut LirBuilder, w: Width) -
 }
 
 fn lift_xmm_mov128(instr: &Instruction, bitness: u32, b: &mut LirBuilder) -> bool {
-    if has_evex_decorators(instr) {
+    if has_evex_decorators(instr)
+        || !can_access_xmm_op(instr, 0, bitness)
+        || !can_access_xmm_op(instr, 1, bitness)
+    {
         return false;
     }
     match (instr.op_kind(0), instr.op_kind(1)) {
@@ -3381,6 +3680,13 @@ fn lift_xmm_logic128(
     if instr.op_kind(mem_op) == OpKind::Memory && mem_width(instr) != Some(Width::W128) {
         return false;
     }
+    if is_vex(instr) {
+        if !can_access_xmm_op(instr, 1, bitness) || !can_access_xmm_op(instr, 2, bitness) {
+            return false;
+        }
+    } else if !can_access_xmm_op(instr, 0, bitness) || !can_access_xmm_op(instr, 1, bitness) {
+        return false;
+    }
     let (a, bv) = if is_vex(instr) {
         let (Some(a), Some(bv)) = (
             read_xmm_or_mem(instr, 1, Width::W128, bitness, b),
@@ -3428,10 +3734,23 @@ fn lift_scalar_fp_bin(
     w: Width,
     op: FpOp,
 ) -> bool {
-    if has_evex_decorators(instr) {
+    if has_evex_decorators(instr) || instr.op_kind(0) != OpKind::Register {
         return false;
     }
     let dst = instr.op_register(0);
+    if xmm_exact_reg(dst, bitness).is_none() {
+        return false;
+    }
+    if is_vex(instr) {
+        if instr.op_kind(1) != OpKind::Register
+            || xmm_exact_reg(instr.op_register(1), bitness).is_none()
+            || !can_access_xmm_op(instr, 2, bitness)
+        {
+            return false;
+        }
+    } else if !can_access_xmm_op(instr, 1, bitness) {
+        return false;
+    }
     let (a, bv, upper_src) = if is_vex(instr) {
         let src1 = instr.op_register(1);
         let (Some(a), Some(bv)) = (
@@ -3462,15 +3781,24 @@ fn lift_scalar_fp_bin(
 }
 
 fn lift_scalar_fp_sqrt(instr: &Instruction, bitness: u32, b: &mut LirBuilder, w: Width) -> bool {
-    if has_evex_decorators(instr) {
+    if has_evex_decorators(instr) || instr.op_kind(0) != OpKind::Register {
         return false;
     }
     let dst = instr.op_register(0);
     let (src_op, upper_src) = if is_vex(instr) {
+        if instr.op_kind(1) != OpKind::Register {
+            return false;
+        }
         (2, instr.op_register(1))
     } else {
         (1, dst)
     };
+    if xmm_exact_reg(dst, bitness).is_none()
+        || xmm_exact_reg(upper_src, bitness).is_none()
+        || !can_access_xmm_op(instr, src_op, bitness)
+    {
+        return false;
+    }
     let Some(src) = read_xmm_or_mem(instr, src_op, w, bitness, b) else {
         return false;
     };
@@ -3479,7 +3807,11 @@ fn lift_scalar_fp_sqrt(instr: &Instruction, bitness: u32, b: &mut LirBuilder, w:
 }
 
 fn lift_ucomi(instr: &Instruction, bitness: u32, b: &mut LirBuilder, w: Width) -> bool {
-    if has_evex_decorators(instr) {
+    if has_evex_decorators(instr)
+        || instr.op_kind(0) != OpKind::Register
+        || xmm_exact_reg(instr.op_register(0), bitness).is_none()
+        || !can_access_xmm_op(instr, 1, bitness)
+    {
         return false;
     }
     let (Some(a), Some(bv)) = (
@@ -3504,50 +3836,76 @@ fn lift_ucomi(instr: &Instruction, bitness: u32, b: &mut LirBuilder, w: Width) -
 }
 
 fn lift_cmpss(instr: &Instruction, bitness: u32, b: &mut LirBuilder, w: Width) -> bool {
-    if has_evex_decorators(instr) {
+    if has_evex_decorators(instr) || instr.op_kind(0) != OpKind::Register {
         return false;
     }
     let dst = instr.op_register(0);
-    let (a, bv, imm_op, upper_src) = if instr.op_count() == 4 {
-        let src1 = instr.op_register(1);
-        let (Some(a), Some(bv)) = (
-            read_xmm_low(b, src1, w, bitness),
-            read_xmm_or_mem(instr, 2, w, bitness, b),
-        ) else {
+    if xmm_exact_reg(dst, bitness).is_none() {
+        return false;
+    }
+    let is_avx = instr.op_count() == 4;
+    let (src1, src2_op, imm_op) = if is_avx {
+        if instr.op_kind(1) != OpKind::Register {
             return false;
-        };
-        (a, bv, 3, src1)
+        }
+        (instr.op_register(1), 2, 3)
     } else {
-        let (Some(a), Some(bv)) = (
-            read_xmm_low(b, dst, w, bitness),
-            read_xmm_or_mem(instr, 1, w, bitness, b),
-        ) else {
-            return false;
-        };
-        (a, bv, 2, dst)
+        (dst, 1, 2)
     };
-    let imm = (instr.immediate(imm_op) as u8) & if instr.op_count() == 4 { 0x1F } else { 0x07 };
-    let cond = match imm {
-        0 | 8 | 16 | 24 => b.fcmp(a, bv, FpCmpKind::Eq),
-        1 | 9 | 17 | 25 => b.fcmp(a, bv, FpCmpKind::Lt),
-        2 | 10 | 18 | 26 => b.fcmp(a, bv, FpCmpKind::Le),
-        3 | 11 | 19 | 27 => b.fcmp(a, bv, FpCmpKind::Unordered),
-        4 | 12 | 20 | 28 => b.fcmp(a, bv, FpCmpKind::Ne),
-        5 | 13 | 21 | 29 => {
+    if xmm_exact_reg(src1, bitness).is_none() || !can_access_xmm_op(instr, src2_op, bitness) {
+        return false;
+    }
+    let (Some(a), Some(bv)) = (
+        read_xmm_low(b, src1, w, bitness),
+        read_xmm_or_mem(instr, src2_op, w, bitness, b),
+    ) else {
+        return false;
+    };
+    let imm = (instr.immediate(imm_op) as u8) & if is_avx { 0x1F } else { 0x07 };
+    // Full AVX 5-bit compare predicate table (predicates 16..31 mirror 0..15).
+    let cond = match imm & 0x0F {
+        0 => b.fcmp(a, bv, FpCmpKind::Eq),
+        1 => b.fcmp(a, bv, FpCmpKind::Lt),
+        2 => b.fcmp(a, bv, FpCmpKind::Le),
+        3 => b.fcmp(a, bv, FpCmpKind::Unordered),
+        4 => b.fcmp(a, bv, FpCmpKind::Ne),
+        5 => {
             let lt = b.fcmp(a, bv, FpCmpKind::Lt);
             b.not(lt)
         }
-        6 | 14 | 22 | 30 => {
+        6 => {
             let le = b.fcmp(a, bv, FpCmpKind::Le);
             b.not(le)
         }
-        7 | 15 | 23 | 31 => b.fcmp(a, bv, FpCmpKind::Ordered),
+        7 => b.fcmp(a, bv, FpCmpKind::Ordered),
+        8 => {
+            let uno = b.fcmp(a, bv, FpCmpKind::Unordered);
+            let eq = b.fcmp(a, bv, FpCmpKind::Eq);
+            b.or(uno, eq)
+        }
+        9 => {
+            let ge = b.fcmp(a, bv, FpCmpKind::Ge);
+            b.not(ge)
+        }
+        10 => {
+            let gt = b.fcmp(a, bv, FpCmpKind::Gt);
+            b.not(gt)
+        }
+        11 => b.const_bool(false),
+        12 => {
+            let ord = b.fcmp(a, bv, FpCmpKind::Ordered);
+            let ne = b.fcmp(a, bv, FpCmpKind::Ne);
+            b.and(ord, ne)
+        }
+        13 => b.fcmp(a, bv, FpCmpKind::Ge),
+        14 => b.fcmp(a, bv, FpCmpKind::Gt),
+        15 => b.const_bool(true),
         _ => return false,
     };
     let ones = b.const_u64(w, u64::MAX);
     let zero = b.const_u64(w, 0);
     let mask = b.select(cond, ones, zero);
-    write_xmm_merge_src(b, dst, upper_src, mask, bitness)
+    write_xmm_merge_src(b, dst, src1, mask, bitness)
 }
 
 fn lift_cvt_fp_fp(
@@ -3557,15 +3915,24 @@ fn lift_cvt_fp_fp(
     src_w: Width,
     dst_w: Width,
 ) -> bool {
-    if has_evex_decorators(instr) {
+    if has_evex_decorators(instr) || instr.op_kind(0) != OpKind::Register {
         return false;
     }
     let dst = instr.op_register(0);
     let (src_op, upper_src) = if is_vex(instr) {
+        if instr.op_kind(1) != OpKind::Register {
+            return false;
+        }
         (2, instr.op_register(1))
     } else {
         (1, dst)
     };
+    if xmm_exact_reg(dst, bitness).is_none()
+        || xmm_exact_reg(upper_src, bitness).is_none()
+        || !can_access_xmm_op(instr, src_op, bitness)
+    {
+        return false;
+    }
     let Some(src) = read_xmm_or_mem(instr, src_op, src_w, bitness, b) else {
         return false;
     };
@@ -3574,15 +3941,24 @@ fn lift_cvt_fp_fp(
 }
 
 fn lift_cvt_si_fp(instr: &Instruction, bitness: u32, b: &mut LirBuilder, dst_w: Width) -> bool {
-    if has_evex_decorators(instr) {
+    if has_evex_decorators(instr) || instr.op_kind(0) != OpKind::Register {
         return false;
     }
     let dst = instr.op_register(0);
     let (src_op, upper_src) = if is_vex(instr) {
+        if instr.op_kind(1) != OpKind::Register {
+            return false;
+        }
         (2, instr.op_register(1))
     } else {
         (1, dst)
     };
+    if xmm_exact_reg(dst, bitness).is_none()
+        || xmm_exact_reg(upper_src, bitness).is_none()
+        || !can_access_gpr_op(instr, src_op, bitness)
+    {
+        return false;
+    }
     let Some(sw) = op_width(instr, src_op) else {
         return false;
     };
@@ -3603,7 +3979,11 @@ fn lift_cvt_fp_si(
     src_w: Width,
     round: FpRound,
 ) -> bool {
-    if has_evex_decorators(instr) {
+    if has_evex_decorators(instr)
+        || instr.op_kind(0) != OpKind::Register
+        || !can_access_gpr_op(instr, 0, bitness)
+        || !can_access_xmm_op(instr, 1, bitness)
+    {
         return false;
     }
     let dst = instr.op_register(0);
@@ -3636,7 +4016,13 @@ fn lift_fma3(
     neg_mul: bool,
     neg_add: bool,
 ) -> bool {
-    if has_evex_decorators(instr) {
+    if has_evex_decorators(instr)
+        || instr.op_kind(0) != OpKind::Register
+        || instr.op_kind(1) != OpKind::Register
+        || xmm_exact_reg(instr.op_register(0), bitness).is_none()
+        || xmm_exact_reg(instr.op_register(1), bitness).is_none()
+        || !can_access_xmm_op(instr, 2, bitness)
+    {
         return false;
     }
     let dst = instr.op_register(0);

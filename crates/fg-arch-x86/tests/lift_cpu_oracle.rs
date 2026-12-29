@@ -1178,6 +1178,123 @@ fn x86_64_real_cpu_differential_oracle() {
         }
     }
 
+    // Audit regressions: all 32 AVX vcmpss/vcmpsd predicates, 32-bit cmpxchg/cmpxchg8b
+    // upper-32 preservation, 32-bit bsf/bsr with src==0, and 0x67-prefixed loop ecx in 64-bit.
+    if feat & FEAT_AVX != 0 {
+        for &(a, bv) in &[
+            (1.0f32.to_bits(), 1.0f32.to_bits()),
+            (1.0f32.to_bits(), 2.0f32.to_bits()),
+            (2.0f32.to_bits(), 1.0f32.to_bits()),
+            (f32::NAN.to_bits(), 1.0f32.to_bits()),
+        ] {
+            for imm in 0..32u8 {
+                run(
+                    &TestCase::new("vcmpss 0..32", &[0xC5, 0xF2, 0xC2, 0xC2, imm])
+                        .with_xmm(1, upper | u128::from(a))
+                        .with_xmm(2, u128::from(bv)),
+                );
+            }
+        }
+        for &(a, bv) in &[
+            (1.0f64.to_bits(), 1.0f64.to_bits()),
+            (1.0f64.to_bits(), 2.0f64.to_bits()),
+            (2.0f64.to_bits(), 1.0f64.to_bits()),
+            (f64::NAN.to_bits(), 1.0f64.to_bits()),
+        ] {
+            for imm in 0..32u8 {
+                run(
+                    &TestCase::new("vcmpsd 0..32", &[0xC5, 0xF3, 0xC2, 0xC2, imm])
+                        .with_xmm(1, upper | u128::from(a))
+                        .with_xmm(2, u128::from(bv)),
+                );
+            }
+        }
+    }
+    // 32-bit cmpxchg / cmpxchg8b upper-32 preservation in 64-bit mode
+    run(
+        &TestCase::new("cmpxchg ecx,edx eq (64)", &[0x0F, 0xB1, 0xD1]).with_gprs(&[
+            0xDEAD_BEEF_0000_0050,
+            0xCAFE_BABE_0000_0050,
+            0x1111_2222_0000_0099,
+        ]),
+    );
+    run(
+        &TestCase::new("cmpxchg ecx,edx ne (64)", &[0x0F, 0xB1, 0xD1]).with_gprs(&[
+            0xDEAD_BEEF_0000_0050,
+            0xCAFE_BABE_0000_0060,
+            0x1111_2222_0000_0099,
+        ]),
+    );
+    run(
+        &TestCase::new("cmpxchg [rsi],edx eq (64)", &[0x0F, 0xB1, 0x16])
+            .with_gprs(&[
+                0xDEAD_BEEF_0000_0050,
+                0,
+                0x1111_2222_0000_0099,
+                0,
+                DATA_BASE + 0x800,
+                0,
+                DATA_BASE + 0x780,
+            ])
+            .with_mem(0x780, &0x0000_0050u32.to_le_bytes()),
+    );
+    run(
+        &TestCase::new("cmpxchg [rsi],edx ne (64)", &[0x0F, 0xB1, 0x16])
+            .with_gprs(&[
+                0xDEAD_BEEF_0000_0050,
+                0,
+                0x1111_2222_0000_0099,
+                0,
+                DATA_BASE + 0x800,
+                0,
+                DATA_BASE + 0x780,
+            ])
+            .with_mem(0x780, &0x0000_0060u32.to_le_bytes()),
+    );
+    run(
+        &TestCase::new("cmpxchg eax,edx (64)", &[0x0F, 0xB1, 0xD0]).with_gprs(&[
+            0xDEAD_BEEF_0000_0050,
+            0,
+            0x1111_2222_0000_0099,
+        ]),
+    );
+    run(
+        &TestCase::new("cmpxchg8b [rsi] eq (64)", &[0x0F, 0xC7, 0x0E])
+            .with_gprs(&[
+                0xDEAD_BEEF_0000_0001,
+                0xAA,
+                0x1111_2222_0000_0002,
+                0xBB,
+                DATA_BASE + 0x800,
+                0,
+                DATA_BASE + 0x780,
+            ])
+            .with_mem(0x780, &((2u64 << 32) | 1u64).to_le_bytes()),
+    );
+    run(
+        &TestCase::new("cmpxchg8b [rsi] ne (64)", &[0x0F, 0xC7, 0x0E])
+            .with_gprs(&[
+                0xDEAD_BEEF_0000_0001,
+                0xAA,
+                0x1111_2222_0000_0009,
+                0xBB,
+                DATA_BASE + 0x800,
+                0,
+                DATA_BASE + 0x780,
+            ])
+            .with_mem(0x780, &((2u64 << 32) | 1u64).to_le_bytes()),
+    );
+    // 32-bit bsf/bsr with src==0 leaves dst[63:32] unchanged (all 64 bits Undef)
+    run(&TestCase::new("bsf eax,ecx zero (64)", &[0x0F, 0xBC, 0xC1])
+        .with_gprs(&[0xDEAD_BEEF_1234_5678, 0]));
+    run(&TestCase::new("bsr eax,ecx zero (64)", &[0x0F, 0xBD, 0xC1])
+        .with_gprs(&[0xDEAD_BEEF_1234_5678, 0]));
+    // 0x67-prefixed loop in 64-bit mode uses ecx (zero-extends rcx)
+    run(&TestCase::new("loop ecx taken (64)", &[0x67, 0xE2, 0x10])
+        .with_gprs(&[0, 0xDEAD_BEEF_0000_0002]));
+    run(&TestCase::new("loop ecx exit (64)", &[0x67, 0xE2, 0x10])
+        .with_gprs(&[0, 0xDEAD_BEEF_0000_0001]));
+
     println!("x86-64 real-CPU oracle: {count} checks passed (features={feat:#x})");
     assert!(
         count > 1000,
@@ -1314,6 +1431,46 @@ fn non_128_evex_far_and_16bit_call_fall_back_to_intrinsic() {
     check_intrinsic(&X86_64, Mode::Native, &[0xFF, 0x28], "jmp far [rax]");
     // 16-bit operand-size indirect call sp in 32-bit mode (found by libFuzzer)
     check_intrinsic(&X86_32, Mode::Native, &[0x66, 0xFF, 0xD4], "call sp (m32)");
+
+    // Partial-IR leak regressions: every fallback must emit strictly ONE Op::Intrinsic
+    // with zero preceding Load/Write instructions.
+    for (arch, mode, bytes, label) in [
+        (&X86_64, Mode::Native, &[0x0F, 0xA1][..], "pop fs"),
+        (&X86_64, Mode::Native, &[0x0F, 0x22, 0xC0], "mov cr0, rax"),
+        (&X86_64, Mode::Native, &[0x8E, 0xD8], "mov ds, ax"),
+        (
+            &X86_64,
+            Mode::Native,
+            &[0x0F, 0x6E, 0x00],
+            "movd mm0, [rax]",
+        ),
+        (
+            &X86_64,
+            Mode::Native,
+            &[0x67, 0xF3, 0xA4],
+            "67 rep movsb (64)",
+        ),
+    ] {
+        let insn = arch.decode(bytes, Va(0x3000), mode).unwrap();
+        let rf = arch.registers();
+        let mut b = LirBuilder::new(Va(0x3000), rf.ptr_width, Endian::Little);
+        assert!(arch.lift(&insn, &mut b), "{label}: lift returned false");
+        let lifted = b.finish();
+        lifted.verify().expect("fallback IR must verify");
+        assert_eq!(
+            lifted.arena.len(),
+            1,
+            "{label}: expected strictly 1 Op::Intrinsic with zero leaked IR nodes, got {}",
+            lifted.arena.len()
+        );
+        assert!(
+            matches!(
+                lifted.arena.inst(fg_ir::ValId(0)).map(|i| i.op),
+                Some(Op::Intrinsic(_))
+            ),
+            "{label}: sole node must be Op::Intrinsic"
+        );
+    }
 }
 
 #[test]

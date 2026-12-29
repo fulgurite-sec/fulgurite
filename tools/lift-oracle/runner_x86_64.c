@@ -34,7 +34,7 @@
 #define FEAT_LZCNT  (1ULL << 6)
 #define FEAT_MOVBE  (1ULL << 7)
 
-#define FLAG_MASK 0x0DD5ULL /* CF, PF, AF, ZF, SF, DF, OF */
+#define FLAG_MASK 0x0CD5ULL /* CF, PF, AF, ZF, SF, DF, OF */
 
 struct __attribute__((packed)) oracle_req {
     uint8_t  insn[16];
