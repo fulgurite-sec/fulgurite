@@ -11,10 +11,11 @@ use crate::abi::{
 use crate::cfg;
 use crate::lift::{ExecImage, LiftOptions, LiftStats, lift_function_in_image};
 use crate::mir::{fold_flags_and_slices, lower_non_ssa_mir, promote_stack_slots, run_dce};
-use crate::sccp::{RodataImage, SccpOptions, run_sccp};
+use crate::sccp::{RodataImage, SccpOptions, run_sccp_with_block_map};
+use crate::stack::{StackAnalysis, StackVal};
 use fg_core::Va;
 use fg_facts::{FactId, FactStore};
-use fg_ir::{Arch, ExplainLog, IrFunction, MirFunction, Mode, Tier};
+use fg_ir::{Arch, BlockId, ExplainLog, IrFunction, MirFunction, Mode, Tier};
 use fg_loader::LoadedBinary;
 use fg_loader::elf::EhFrameCfi;
 use std::collections::BTreeMap;
@@ -238,7 +239,7 @@ pub fn run_ir_pipeline_with_context(
             }
         }
         (Tier::Mir, true) => {
-            let (mut ir, report) = analyze_function_stack_abi_with_cfi(
+            let (mut ir, mut report) = analyze_function_stack_abi_with_cfi(
                 lir,
                 bin,
                 file,
@@ -269,7 +270,11 @@ pub fn run_ir_pipeline_with_context(
                 mir_stats.slices_folded += fs.slices_folded;
                 mir_stats.arith_folded += fs.arith_folded;
 
-                let ss = run_sccp(&mut ir, rf, Some(&ctx.rodata), &sccp_opts, &mut log);
+                let (ss, block_map) =
+                    run_sccp_with_block_map(&mut ir, rf, Some(&ctx.rodata), &sccp_opts, &mut log);
+                if let Some(old_to_new) = block_map {
+                    remap_stack_blocks(&mut report.stack, &old_to_new, ir.blocks.len());
+                }
                 mir_stats.consts_folded += ss.consts_folded;
                 mir_stats.rodata_loads_folded += ss.rodata_loads_folded;
                 mir_stats.branches_folded += ss.branches_folded;
@@ -293,4 +298,36 @@ pub fn run_ir_pipeline_with_context(
             }
         }
     }
+}
+
+/// Remaps `StackAnalysis`'s per-block `sp` tables and diagnostic `BlockId`s
+/// after SCCP prunes unreachable blocks and renumbers surviving blocks in RPO.
+fn remap_stack_blocks(stack: &mut StackAnalysis, old_to_new: &[BlockId], new_len: usize) {
+    let mut new_entry = vec![StackVal::Top; new_len];
+    let mut new_exit = vec![StackVal::Top; new_len];
+    for (old_bi, &new_bid) in old_to_new.iter().enumerate() {
+        let new_bi = new_bid.0 as usize;
+        if new_bid.0 != u32::MAX && new_bi < new_len {
+            if let Some(&v) = stack.block_entry_sp.get(old_bi) {
+                new_entry[new_bi] = v;
+            }
+            if let Some(&v) = stack.block_exit_sp.get(old_bi) {
+                new_exit[new_bi] = v;
+            }
+        }
+    }
+    stack.block_entry_sp = new_entry;
+    stack.block_exit_sp = new_exit;
+
+    stack.diagnostics.retain_mut(|d| {
+        if let Some(&new_bid) = old_to_new.get(d.block.0 as usize)
+            && new_bid.0 != u32::MAX
+            && (new_bid.0 as usize) < new_len
+        {
+            d.block = new_bid;
+            true
+        } else {
+            false
+        }
+    });
 }

@@ -13,17 +13,18 @@
 
 pub mod disasm;
 pub mod functions;
+pub mod ir;
 pub mod xrefs;
 
 use fg_loader::{LoadError, LoadOptions, LoadedBinary};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Re-exported lower layers, so front ends depend on `fg-service` alone.
 pub use fg_core as core;
-/// Re-exported instruction model.
-pub use fg_ir as ir;
+/// Re-exported fact model.
+pub use fg_facts as facts;
 /// Re-exported loader types.
 pub use fg_loader as loader;
 
@@ -36,6 +37,7 @@ pub struct Session {
     path: PathBuf,
     bytes: Arc<[u8]>,
     binary: LoadedBinary,
+    pub(crate) analysis: OnceLock<Result<(fg_facts::FactStore, fg_analysis::cfg::Cfg), String>>,
 }
 
 impl Session {
@@ -77,6 +79,7 @@ impl Session {
             path,
             bytes,
             binary,
+            analysis: OnceLock::new(),
         })
     }
 
@@ -129,6 +132,28 @@ impl Session {
         sink: &mut dyn FnMut(disasm::Line) -> std::ops::ControlFlow<()>,
     ) -> Result<(), disasm::DisasmError> {
         disasm::for_each_line(self, target, options, sink)
+    }
+
+    /// Lifts `target` through the requested LIR/MIR pipeline and returns the
+    /// collected report.
+    pub fn ir(
+        &self,
+        target: &ir::IrTarget,
+        options: &ir::IrOptions,
+    ) -> Result<ir::IrReport, ir::IrError> {
+        ir::build(self, target, options)
+    }
+
+    /// Lifts `target` one function at a time, streaming each
+    /// [`ir::IrFunctionReport`] into `sink` to keep peak IR memory `O(1)` per
+    /// function.
+    pub fn ir_each(
+        &self,
+        target: &ir::IrTarget,
+        options: &ir::IrOptions,
+        sink: &mut dyn FnMut(ir::IrFunctionReport) -> std::ops::ControlFlow<()>,
+    ) -> Result<(), ir::IrError> {
+        ir::for_each(self, target, options, sink)
     }
 }
 

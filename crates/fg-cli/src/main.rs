@@ -5,6 +5,7 @@
 
 mod render;
 mod render_disasm;
+mod render_ir;
 mod render_pe;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -158,6 +159,50 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Lift recovered functions to LIR or MIR (with SSA, stack frames, and rewrite explanations).
+    Ir {
+        /// File to inspect.
+        file: PathBuf,
+        /// A function name (`main`, `puts@plt`), `entry`, or an address (`0x401000`).
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        what: Option<String>,
+        /// Lift every recovered function in the binary (streamed).
+        #[arg(long)]
+        all: bool,
+        /// IR tier to emit (`mir` or `lir`).
+        #[arg(long, value_enum, default_value_t = TierArg::Mir)]
+        tier: TierArg,
+        /// Force SSA form (default for `--tier mir`).
+        #[arg(long, conflicts_with = "no_ssa")]
+        ssa: bool,
+        /// Disable SSA form (default for `--tier lir`).
+        #[arg(long = "no-ssa")]
+        no_ssa: bool,
+        /// Inline single-use pure expressions instead of flat 1-value-per-line IR.
+        #[arg(long)]
+        fold: bool,
+        /// Append source instruction VAs and pass origins to each IR line.
+        #[arg(long)]
+        origins: bool,
+        /// Show the deterministic pass-by-pass rewrite log (`ExplainLog`).
+        #[arg(long)]
+        explain: bool,
+        /// Show recovered stack-frame layout, slot promotion status, and CFA cross-check details.
+        #[arg(long)]
+        stack: bool,
+        /// Print machine-readable JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// IR tier selector for `fulg ir --tier`.
+#[derive(Clone, Copy, ValueEnum)]
+enum TierArg {
+    /// Low-level IR: 1:N per machine instruction, explicit flags and registers.
+    Lir,
+    /// Medium-level IR: stack-slot promotion, flag folding, SCCP, and DCE.
+    Mir,
 }
 
 /// Symbol table selector for `fulg symbols --table`.
@@ -258,7 +303,166 @@ fn main() -> ExitCode {
             att,
             json,
         } => disasm(&file, what, section, count, end, att, json),
+        Command::Ir {
+            file,
+            what,
+            all,
+            tier,
+            ssa,
+            no_ssa,
+            fold,
+            origins,
+            explain,
+            stack,
+            json,
+        } => ir_cmd(
+            &file,
+            IrCliArgs {
+                what,
+                all,
+                tier,
+                ssa,
+                no_ssa,
+                fold,
+                origins,
+                explain,
+                stack,
+                json,
+            },
+        ),
     }
+}
+
+struct IrCliArgs {
+    what: Option<String>,
+    all: bool,
+    tier: TierArg,
+    ssa: bool,
+    no_ssa: bool,
+    fold: bool,
+    origins: bool,
+    explain: bool,
+    stack: bool,
+    json: bool,
+}
+
+fn ir_cmd(file: &PathBuf, args: IrCliArgs) -> ExitCode {
+    use fg_service::core::Va;
+    use fg_service::ir::{IrOptions, IrTarget, Tier};
+
+    let session = match Session::open(file) {
+        Ok(s) => s,
+        Err(e) => return report_error(&e),
+    };
+    let target = if args.all {
+        IrTarget::All
+    } else {
+        match args.what.as_deref() {
+            Some("entry") => IrTarget::Entry,
+            Some(w) => match parse_addr(w) {
+                Some(va) => IrTarget::Address(Va(va)),
+                None => IrTarget::Name(w.to_string()),
+            },
+            None => IrTarget::All,
+        }
+    };
+    let tier = match args.tier {
+        TierArg::Lir => Tier::Lir,
+        TierArg::Mir => Tier::Mir,
+    };
+    let ssa_opt = if args.ssa {
+        Some(true)
+    } else if args.no_ssa {
+        Some(false)
+    } else {
+        None
+    };
+    let opts = IrOptions {
+        tier,
+        ssa: ssa_opt,
+        fold_expressions: args.fold,
+        show_origins: args.origins,
+        explain: args.explain,
+        include_stack: args.stack,
+        ..IrOptions::default()
+    };
+
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut buf = String::new();
+    let mut first = true;
+    let mut header_emitted = false;
+    let mut encode_failed = false;
+    let effective_ssa = opts.effective_ssa();
+
+    let result = session.ir_each(&target, &opts, &mut |report| {
+        if args.json {
+            if !header_emitted {
+                let head = serde_json::json!({
+                    "schema": "fulgurite.ir.v1",
+                    "path": session.path().display().to_string(),
+                    "arch": session.binary().arch,
+                    "tier": tier,
+                    "ssa": effective_ssa,
+                })
+                .to_string();
+                buf.push_str(&head[..head.len() - 1]);
+                buf.push_str(",\"functions\":[\n");
+                header_emitted = true;
+            }
+            if !first {
+                buf.push_str(",\n");
+            }
+            first = false;
+            match serde_json::to_string(&report) {
+                Ok(s) => buf.push_str(&s),
+                Err(e) => {
+                    eprintln!("fulg: could not encode JSON: {e}");
+                    encode_failed = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+            }
+        } else {
+            if !first {
+                buf.push('\n');
+            }
+            first = false;
+            render_ir::render_function(&mut buf, &report, args.stack, args.explain);
+        }
+        if buf.len() >= 1 << 16 {
+            if out.write_all(buf.as_bytes()).is_err() {
+                return std::ops::ControlFlow::Break(());
+            }
+            buf.clear();
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+
+    if let Err(e) = result {
+        eprintln!("fulg: {}: {e}", session.path().display());
+        return ExitCode::FAILURE;
+    }
+    if encode_failed {
+        return ExitCode::FAILURE;
+    }
+
+    if args.json {
+        if !header_emitted {
+            let head = serde_json::json!({
+                "schema": "fulgurite.ir.v1",
+                "path": session.path().display().to_string(),
+                "arch": session.binary().arch,
+                "tier": tier,
+                "ssa": effective_ssa,
+                "functions": [],
+            });
+            buf.push_str(&head.to_string());
+            buf.push('\n');
+        } else {
+            buf.push_str("\n]}\n");
+        }
+    }
+    let _ = out.write_all(buf.as_bytes()).and_then(|()| out.flush());
+    ExitCode::SUCCESS
 }
 
 fn parse_addr(s: &str) -> Option<u64> {

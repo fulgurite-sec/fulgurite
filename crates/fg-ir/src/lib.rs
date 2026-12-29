@@ -31,7 +31,10 @@ pub use eval::{
     EvalError, EvalState, EvalStop, EvalVal, PagedMemory, eval_function, eval_lifted_insn,
     eval_pure_op,
 };
-pub use format::{FormatOptions, format_function, format_inst, format_lifted_insn};
+pub use format::{
+    FormatOptions, SymbolResolver, format_body_with, format_function, format_function_with,
+    format_inst, format_inst_with, format_lifted_insn,
+};
 pub use insn::{Access, DecodeError, Flow, Insn, InsnBytes, MemRef, Mode};
 pub use lir::{LiftedInsn, LirBuilder, LirFunction, MicroBlock};
 pub use mir::MirFunction;

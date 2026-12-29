@@ -16,7 +16,7 @@ use fg_core::{ArchId, Va};
 use fg_ir::{Arch, DecodeError, Flow, Insn, Mode, Syntax, Token, TokenKind};
 use fg_loader::{BinaryKind, LoadedBinary, SeedKind, Symbol, SymbolKind, SymbolTable};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::ControlFlow;
 
@@ -432,6 +432,19 @@ impl Namer {
             .or_else(|| self.0.name_of(va))
     }
 
+    /// Exact-address label at `va` (defined symbol or synthetic `name@plt`),
+    /// never falling back to a preceding symbol's `sym+offset`.
+    pub(crate) fn exact_label(&self, va: u64) -> Option<String> {
+        self.0.labels.get(&va).and_then(|l| l.0.first().cloned())
+    }
+
+    /// Exact-address label or import slot name at `va`, never falling back to
+    /// `sym+offset`.
+    pub(crate) fn exact_label_or_slot(&self, va: u64) -> Option<String> {
+        self.exact_label(va)
+            .or_else(|| self.0.slots.get(&va).map(|n| format!("{n} (slot)")))
+    }
+
     /// The address a label (`puts@plt`) or a defined symbol names.
     pub(crate) fn find(&self, bin: &LoadedBinary, name: &str) -> Option<Va> {
         self.0
@@ -440,6 +453,58 @@ impl Namer {
             .find(|(_, l)| l.0.iter().any(|n| n == name))
             .map(|(&va, _)| Va(va))
             .or_else(|| self.0.find_symbol(bin, name).map(|s| s.va))
+    }
+
+    /// Every distinct address a label (`puts@plt`) or defined code/data symbol
+    /// names, sorted in ascending order (excluding section, file, TLS, import,
+    /// and ARM mapping symbols to match [`Names::build`]).
+    pub(crate) fn find_all(&self, bin: &LoadedBinary, name: &str) -> Vec<Va> {
+        let mut out = BTreeSet::new();
+        for (&va, l) in &self.0.labels {
+            if l.0.iter().any(|n| n == name) {
+                out.insert(Va(va));
+            }
+        }
+        for s in &bin.symbols {
+            if is_display_symbol(s)
+                && (s.name == name || s.base_name() == name || s.display_name() == name)
+            {
+                out.insert(s.va);
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Map from ELF PLT stub entry VA to its underlying GOT/PLT relocation slot VA.
+    pub(crate) fn plt_slots(&self) -> &HashMap<u64, u64> {
+        &self.0.plt_slots
+    }
+
+    /// Name for a constant RAM load/store address: exact label, import slot, or
+    /// interior offset inside a sized non-function object symbol.
+    pub(crate) fn exact_or_sized_data_name(&self, va: u64) -> Option<String> {
+        if let Some(name) = self.0.labels.get(&va).and_then(|l| l.0.first()) {
+            return Some(name.clone());
+        }
+        if let Some(slot) = self.0.slots.get(&va) {
+            return Some(format!("{slot} (slot)"));
+        }
+        let i = self.0.symbols.partition_point(|s| s.va <= va);
+        let s = self.0.symbols[..i].last()?;
+        let s = self.0.symbols[..i]
+            .iter()
+            .rev()
+            .take_while(|t| t.va == s.va)
+            .last()
+            .unwrap_or(s);
+        let off = va - s.va;
+        if !s.is_func && s.size > 0 && off < s.size {
+            if off == 0 {
+                return Some(s.name.clone());
+            }
+            return Some(format!("{}+{off:#x}", s.name));
+        }
+        None
     }
 }
 
@@ -451,6 +516,8 @@ struct Names {
     labels: BTreeMap<u64, (Vec<String>, Vec<SeedKind>)>,
     /// Import slots (GOT / IAT entries) by slot address.
     slots: HashMap<u64, String>,
+    /// ELF PLT stub entry address -> GOT/PLT slot address.
+    plt_slots: HashMap<u64, u64>,
     /// Section ranges, to keep `sym+off` names inside one section.
     sections: Vec<(u64, u64)>,
 }
@@ -459,6 +526,7 @@ struct Named {
     va: u64,
     size: u64,
     name: String,
+    is_func: bool,
 }
 
 /// Symbols worth naming code and data with, best first at one address.
@@ -475,23 +543,28 @@ fn rank(s: &Symbol) -> u8 {
     kind * 2 + table
 }
 
+/// True if `s` is a defined code/data symbol suitable for naming addresses
+/// (excludes section/file/TLS metadata, import entries, and Arm `$x`/`$d`
+/// mapping markers).
+fn is_display_symbol(s: &Symbol) -> bool {
+    s.defined
+        && s.va.0 != 0
+        && !s.name.is_empty()
+        && !matches!(
+            s.kind,
+            SymbolKind::Section | SymbolKind::File | SymbolKind::Tls
+        )
+        && !matches!(s.table, SymbolTable::Imports | SymbolTable::DelayImports)
+        && !is_mapping_symbol(&s.name)
+}
+
 impl Names {
     fn build(session: &Session, arch: &dyn Arch) -> Names {
         let bin = session.binary();
         let mut syms: Vec<&Symbol> = bin
             .symbols
             .iter()
-            .filter(|s| {
-                s.defined
-                    && s.va.0 != 0
-                    && !s.name.is_empty()
-                    && !matches!(
-                        s.kind,
-                        SymbolKind::Section | SymbolKind::File | SymbolKind::Tls
-                    )
-                    && !matches!(s.table, SymbolTable::Imports | SymbolTable::DelayImports)
-                    && !is_mapping_symbol(&s.name)
-            })
+            .filter(|s| is_display_symbol(s))
             .collect();
         syms.sort_by_key(|s| (s.va.0, rank(s)));
         let mut labels: BTreeMap<u64, (Vec<String>, Vec<SeedKind>)> = BTreeMap::new();
@@ -506,6 +579,7 @@ impl Names {
                 va: s.va.0,
                 size: s.size,
                 name,
+                is_func: matches!(s.kind, SymbolKind::Function | SymbolKind::IndirectFunction),
             });
         }
         let mut slots = HashMap::new();
@@ -547,6 +621,7 @@ impl Names {
             symbols,
             labels,
             slots,
+            plt_slots: HashMap::new(),
             sections,
         };
         names.add_plt_stubs(session, arch);
@@ -608,7 +683,7 @@ impl Names {
                     && let Some(name) = self.slots.get(&slot)
                 {
                     let base = name.split('@').next().unwrap_or(name);
-                    stubs.push((e, format!("{base}@plt")));
+                    stubs.push((e, slot, format!("{base}@plt")));
                 }
                 if insn.flow.ends_block() {
                     entry = None;
@@ -618,12 +693,18 @@ impl Names {
                 va = insn.end().0;
             }
         }
-        for (va, name) in stubs {
+        for (va, slot, name) in stubs {
+            self.plt_slots.entry(va).or_insert(slot);
             let label = self.labels.entry(va).or_default();
             if !label.0.contains(&name) {
                 label.0.insert(0, name.clone());
             }
-            self.symbols.push(Named { va, size: 0, name });
+            self.symbols.push(Named {
+                va,
+                size: 0,
+                name,
+                is_func: true,
+            });
         }
         self.symbols.sort_by_key(|s| s.va);
     }
@@ -631,7 +712,7 @@ impl Names {
     fn find_symbol<'b>(&self, bin: &'b LoadedBinary, name: &str) -> Option<&'b Symbol> {
         bin.symbols
             .iter()
-            .filter(|s| s.defined && s.va.0 != 0)
+            .filter(|s| is_display_symbol(s))
             .find(|s| s.name == name || s.base_name() == name || s.display_name() == name)
     }
 

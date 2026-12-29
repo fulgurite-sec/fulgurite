@@ -108,7 +108,7 @@ pub(crate) fn list(session: &Session, target: &XrefTarget) -> Result<XrefList, X
         }
     };
     let (_, g) = crate::functions::analyse(session).map_err(XrefsError::Functions)?;
-    let all = xrefs::collect(session.binary(), session.bytes(), arch, Mode::Native, &g);
+    let all = xrefs::collect(session.binary(), session.bytes(), arch, Mode::Native, g);
     let chosen: &[Xref] = match (target, size) {
         (Some(va), Some(n)) => all.to_range(va, Va(va.0.saturating_add(n))),
         (Some(va), None) => all.to(va),

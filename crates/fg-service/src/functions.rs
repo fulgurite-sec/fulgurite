@@ -70,15 +70,19 @@ impl std::fmt::Display for FunctionsError {
 
 impl std::error::Error for FunctionsError {}
 
-/// The seed pass and CFG recovery: the facts and the CFG they give.
-pub(crate) fn analyse(session: &Session) -> Result<(FactStore, cfg::Cfg), FunctionsError> {
+/// The seed pass and CFG recovery: the facts and the CFG they give, cached
+/// lazily on the session.
+pub(crate) fn analyse(session: &Session) -> Result<&(FactStore, cfg::Cfg), FunctionsError> {
     let arch = session.arch().ok_or(FunctionsError::NoDecoder)?;
-    let bin = session.binary();
-    let mut store = FactStore::new();
-    seeds::add_seed_facts(bin, &mut store).map_err(|e| FunctionsError::Pass(e.to_string()))?;
-    let g = cfg::recover(bin, session.bytes(), arch, Mode::Native, &mut store)
-        .map_err(|e| FunctionsError::Pass(e.to_string()))?;
-    Ok((store, g))
+    let cached = session.analysis.get_or_init(|| {
+        let bin = session.binary();
+        let mut store = FactStore::new();
+        seeds::add_seed_facts(bin, &mut store).map_err(|e| e.to_string())?;
+        let g = cfg::recover(bin, session.bytes(), arch, Mode::Native, &mut store)
+            .map_err(|e| e.to_string())?;
+        Ok((store, g))
+    });
+    cached.as_ref().map_err(|e| FunctionsError::Pass(e.clone()))
 }
 
 pub(crate) fn recover(session: &Session) -> Result<Functions, FunctionsError> {
@@ -129,6 +133,6 @@ pub(crate) fn recover(session: &Session) -> Result<Functions, FunctionsError> {
     }
     Ok(Functions {
         functions,
-        fragments: g.fragments.into_iter().collect(),
+        fragments: g.fragments.iter().map(|(&a, &b)| (a, b)).collect(),
     })
 }

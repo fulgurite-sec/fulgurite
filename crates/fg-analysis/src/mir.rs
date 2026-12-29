@@ -97,7 +97,8 @@ struct CandidateSlot {
 }
 
 #[inline]
-fn fmt_slot_name(aligned_base: Option<u32>, offset: i64) -> String {
+/// Formats the canonical MIR stack-slot name for `(aligned_base, offset)`.
+pub fn fmt_slot_name(aligned_base: Option<u32>, offset: i64) -> String {
     let sign_hex = if offset < 0 {
         format!("-0x{:x}", offset.unsigned_abs())
     } else {
@@ -2749,8 +2750,7 @@ pub fn run_dce(ir: &mut IrFunction, rf: &RegisterFile, log: &mut ExplainLog) -> 
                 continue;
             };
             let must_live = match inst.op {
-                Op::Store { .. } | Op::Call(_) | Op::Load { .. } => true,
-                Op::Intrinsic(_) => !inst.op.is_pure(&ir.arena),
+                Op::Store { .. } | Op::Call(_) | Op::Load { .. } | Op::Intrinsic(_) => true,
                 Op::Write { dst, val } => {
                     // Drop identity callee-saved restores `Write(Reg(r), Param(Reg(r)))`
                     // when the function contains no call/intrinsic barriers.

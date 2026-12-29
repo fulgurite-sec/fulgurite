@@ -63,4 +63,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "ir_pipeline"
+path = "fuzz_targets/ir_pipeline.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
