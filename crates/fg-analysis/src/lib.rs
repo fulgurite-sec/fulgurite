@@ -7,6 +7,8 @@
 //! which are re-derived from the accepted facts.
 
 pub mod cfg;
+pub mod lift;
 pub mod seeds;
+pub mod ssa;
 pub mod track;
 pub mod xrefs;

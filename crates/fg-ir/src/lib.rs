@@ -37,7 +37,7 @@ pub use mir::MirFunction;
 pub use op::{
     ArgRange, BlockId, BranchData, BranchId, CallData, CallId, CallTarget, ConstId, FpCmpKind,
     FpCvtMode, FpMinMax, FpNaNPolicy, FpRound, IntrinsicData, IntrinsicId, JumpTarget, LocalLabel,
-    Op, StorageRange, TrapKind, VaSpan, ValId,
+    Op, StorageRange, SwitchCase, SwitchCaseRange, SwitchData, SwitchId, TrapKind, VaSpan, ValId,
 };
 pub use pass::{ExplainEntry, ExplainLog, IrPass, PassId, PassIdx, PassResult, Tier};
 pub use storage::{
@@ -45,4 +45,4 @@ pub use storage::{
     RegisterFile, StackCleanup, StackSlotId, Storage, TempId, Width,
 };
 pub use token::{Syntax, Token, TokenKind, tokens_text};
-pub use verify::{VerifyError, verify_function, verify_lifted_insn};
+pub use verify::{VerifyError, verify_function, verify_lifted_insn, verify_ssa};

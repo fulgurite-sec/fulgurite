@@ -8,7 +8,7 @@ use crate::arena::{IrArena, IrFunction, Origin};
 use crate::effect::Reg;
 use crate::op::{
     BranchData, CallData, CallTarget, FpCmpKind, FpCvtMode, FpMinMax, FpNaNPolicy, FpRound,
-    IntrinsicData, JumpTarget, LocalLabel, Op, TrapKind, VaSpan, ValId,
+    IntrinsicData, JumpTarget, LocalLabel, Op, SwitchCase, SwitchData, TrapKind, VaSpan, ValId,
 };
 use crate::pass::{PassId, PassIdx, Tier};
 use crate::storage::{AddrSpace, FlagId, FlagMask, Storage, TempId, Width};
@@ -719,6 +719,26 @@ impl LirBuilder {
         self.emit(Op::Branch(bid), Width::VOID)
     }
 
+    /// Emits a resolved multi-way jump-table switch.
+    pub fn switch(&mut self, target: ValId, cases: &[SwitchCase]) -> ValId {
+        let case_range = self.arena.push_switch_cases(cases);
+        let sid = self.arena.push_switch(SwitchData {
+            target,
+            cases: case_range,
+        });
+        self.emit(Op::Switch(sid), Width::VOID)
+    }
+
+    /// True if the current micro-block ends with a terminator instruction.
+    #[inline]
+    pub fn current_block_is_terminated(&self) -> bool {
+        self.blocks[self.cur_block]
+            .insts
+            .last()
+            .and_then(|&id| self.arena.inst(id))
+            .is_some_and(|inst| inst.op.is_terminator())
+    }
+
     /// Emits a return terminator.
     pub fn ret(&mut self) -> ValId {
         self.emit(Op::Ret, Width::VOID)
@@ -743,6 +763,12 @@ impl LirBuilder {
             arena: self.arena,
             blocks: self.blocks,
         }
+    }
+
+    /// Consumes this builder into its raw single-arena parts for zero-copy
+    /// function lifting.
+    pub fn into_parts(self) -> (IrArena, Vec<MicroBlock>, Width, Endian) {
+        (self.arena, self.blocks, self.ptr_width, self.endian)
     }
 }
 
@@ -903,6 +929,11 @@ impl LirFunction {
     /// Creates an empty LIR function container.
     pub fn new(entry: Va, ptr_width: Width, endian: Endian) -> LirFunction {
         LirFunction(IrFunction::new(entry, Tier::Lir, false, ptr_width, endian))
+    }
+
+    /// Creates an empty SSA-form LIR function container.
+    pub fn new_ssa(entry: Va, ptr_width: Width, endian: Endian) -> LirFunction {
+        LirFunction(IrFunction::new(entry, Tier::Lir, true, ptr_width, endian))
     }
 
     /// Wraps an existing [`IrFunction`], returning `None` if its tier is not [`Tier::Lir`].

@@ -32,6 +32,10 @@ impl PassId {
     pub const LIFT: PassId = PassId("lift");
     /// Local dead-flag pruning pass run over lifted blocks.
     pub const LOCAL_DEAD_FLAGS: PassId = PassId("lir.dead_flags");
+    /// Braun et al. SSA construction pass.
+    pub const SSA_CONSTRUCT: PassId = PassId("ssa.construct");
+    /// Dead arena instruction compaction pass.
+    pub const ARENA_COMPACT: PassId = PassId("ir.compact");
 }
 
 impl fmt::Display for PassId {

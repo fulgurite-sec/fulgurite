@@ -8,6 +8,7 @@ use crate::lir::LiftedInsn;
 use crate::op::{BlockId, JumpTarget, LocalLabel, Op, ValId};
 use crate::pass::Tier;
 use crate::storage::{Storage, Width};
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// One structural or typing error reported by the IR verifier.
@@ -134,14 +135,14 @@ pub fn verify_function(ir: &IrFunction) -> Result<(), Vec<VerifyError>> {
             if let Some(inst) = arena.inst(vid) {
                 match inst.op {
                     Op::Phi(range) => {
-                        if ir.tier == Tier::Lir {
+                        if !ir.is_ssa {
                             errs.push(VerifyError {
                                 block: Some(block.id),
                                 local_label: None,
                                 val: Some(vid),
-                                message: "phi node is not allowed in LIR".into(),
+                                message: "phi node is only allowed in SSA form".into(),
                             });
-                        } else if ir.is_ssa {
+                        } else {
                             if block.preds.is_empty() {
                                 errs.push(VerifyError {
                                     block: Some(block.id),
@@ -191,7 +192,379 @@ pub fn verify_function(ir: &IrFunction) -> Result<(), Vec<VerifyError>> {
             verify_inst(&ctx, vid, is_last, &mut errs);
         }
     }
+    if ir.is_ssa {
+        verify_ssa_invariants(ir, &mut errs);
+    }
     if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+/// Strictly verifies structural, dominance, CFG-symmetry, single-definition,
+/// and boundary-only storage invariants on an SSA [`IrFunction`].
+pub fn verify_ssa(ir: &IrFunction) -> Result<(), Vec<VerifyError>> {
+    if !ir.is_ssa {
+        return Err(vec![err(None, None, None, "function is not marked as SSA")]);
+    }
+    verify_function(ir)
+}
+
+fn verify_ssa_invariants(ir: &IrFunction, errs: &mut Vec<VerifyError>) {
+    let block_count = ir.blocks.len();
+    if block_count == 0 {
+        return;
+    }
+    let arena = &ir.arena;
+    let arena_len = arena.len();
+
+    // 1. Single definition table and boundary-only storage discipline.
+    let mut def_loc: Vec<Option<(usize, usize)>> = vec![None; arena_len];
+    let mut write_flags: Vec<u8> = Vec::new();
+    for (bi, block) in ir.blocks.iter().enumerate() {
+        let bid = Some(block.id);
+        let n = block.insts.len();
+        let mut write_ok = false;
+        let mut allow_flag_write = false;
+        write_flags.clear();
+        write_flags.resize(n, 0);
+        for (pos, &vid) in block.insts.iter().enumerate().rev() {
+            if let Some(inst) = arena.inst(vid) {
+                match inst.op {
+                    Op::Call(_) | Op::Intrinsic(_) => {
+                        write_ok = true;
+                        allow_flag_write = true;
+                    }
+                    Op::Ret
+                    | Op::Trap(_)
+                    | Op::Jump(JumpTarget::Va(_) | JumpTarget::Indirect(_)) => {
+                        write_ok = true;
+                        allow_flag_write = false;
+                    }
+                    Op::Write { .. } => {
+                        write_flags[pos] = u8::from(write_ok) | (u8::from(allow_flag_write) << 1);
+                    }
+                    _ => {
+                        write_ok = false;
+                        allow_flag_write = false;
+                    }
+                }
+            } else {
+                write_ok = false;
+                allow_flag_write = false;
+            }
+        }
+
+        let mut seen_non_read = false;
+        let mut after_barrier = false;
+        for (pos, &vid) in block.insts.iter().enumerate() {
+            if let Some(slot) = def_loc.get_mut(vid.0 as usize) {
+                if slot.is_some() {
+                    errs.push(err(
+                        bid,
+                        None,
+                        Some(vid),
+                        "value is defined more than once in SSA",
+                    ));
+                } else {
+                    *slot = Some((bi, pos));
+                }
+            }
+            let Some(inst) = arena.inst(vid) else {
+                continue;
+            };
+            match inst.op {
+                Op::Read(Storage::Temp(_))
+                | Op::Write {
+                    dst: Storage::Temp(_),
+                    ..
+                } => {
+                    errs.push(err(
+                        bid,
+                        None,
+                        Some(vid),
+                        "temporary storage is not allowed in SSA",
+                    ));
+                }
+                Op::Write { dst, .. } => {
+                    if (write_flags[pos] & 1) == 0 {
+                        errs.push(err(
+                            bid,
+                            None,
+                            Some(vid),
+                            "write in SSA must be immediately before a call, intrinsic, or exit terminator",
+                        ));
+                    } else if matches!(dst, Storage::Flag(_)) && (write_flags[pos] & 2) == 0 {
+                        errs.push(err(
+                            bid,
+                            None,
+                            Some(vid),
+                            "flag write in SSA is only allowed immediately before a call or intrinsic",
+                        ));
+                    }
+                }
+                Op::Read(Storage::Reg(_) | Storage::Flag(_)) => {
+                    let ok = (bi == 0 && !seen_non_read) || after_barrier;
+                    if !ok {
+                        errs.push(err(
+                            bid,
+                            None,
+                            Some(vid),
+                            "read in SSA must be at entry of bb0 or immediately after a call/intrinsic",
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            match inst.op {
+                Op::Read(Storage::Reg(_) | Storage::Flag(_)) => {}
+                Op::Call(_) | Op::Intrinsic(_) => {
+                    seen_non_read = true;
+                    after_barrier = true;
+                }
+                _ => {
+                    seen_non_read = true;
+                    after_barrier = false;
+                }
+            }
+        }
+    }
+
+    // 2. Build outgoing edges and verify CFG symmetry + reachability from bb0.
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); block_count];
+    let mut expected_preds: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); block_count];
+    for (bi, block) in ir.blocks.iter().enumerate() {
+        let Some(&last) = block.insts.last() else {
+            continue;
+        };
+        let Some(inst) = arena.inst(last) else {
+            continue;
+        };
+        inst.op.for_each_target_block(arena, |t| {
+            let ti = t.0 as usize;
+            if ti < block_count {
+                if !succs[bi].contains(&ti) {
+                    succs[bi].push(ti);
+                }
+                expected_preds[ti].insert(bi);
+            }
+        });
+    }
+
+    let mut cfg_ok = ir.blocks[0].preds.is_empty();
+    if !cfg_ok {
+        errs.push(err(
+            Some(ir.blocks[0].id),
+            None,
+            None,
+            "entry block bb0 must have no predecessors in SSA",
+        ));
+    }
+
+    // Iterative DFS post-order from bb0.
+    let mut visited = vec![false; block_count];
+    let mut postorder = Vec::with_capacity(block_count);
+    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+    visited[0] = true;
+    while let Some((b, next_idx)) = stack.last_mut() {
+        if *next_idx < succs[*b].len() {
+            let s = succs[*b][*next_idx];
+            *next_idx += 1;
+            if !visited[s] {
+                visited[s] = true;
+                stack.push((s, 0));
+            }
+        } else {
+            postorder.push(*b);
+            stack.pop();
+        }
+    }
+    for (bi, &v) in visited.iter().enumerate() {
+        if !v {
+            cfg_ok = false;
+            errs.push(err(
+                Some(BlockId(bi as u32)),
+                None,
+                None,
+                format!("block bb{bi} is unreachable from entry bb0"),
+            ));
+        }
+    }
+
+    for (bi, block) in ir.blocks.iter().enumerate() {
+        let mut seen = BTreeSet::new();
+        for &p in &block.preds {
+            let pi = p.0 as usize;
+            if !seen.insert(pi) {
+                cfg_ok = false;
+                errs.push(err(
+                    Some(block.id),
+                    None,
+                    None,
+                    format!("duplicate predecessor bb{pi}"),
+                ));
+            }
+        }
+        if seen != expected_preds[bi] {
+            cfg_ok = false;
+            errs.push(err(
+                Some(block.id),
+                None,
+                None,
+                format!(
+                    "predecessor list {:?} does not match CFG incoming edges {:?}",
+                    seen, expected_preds[bi]
+                ),
+            ));
+        }
+    }
+
+    if !cfg_ok {
+        return;
+    }
+
+    // 3. Cooper-Harvey-Kennedy iterative dominators over RPO.
+    let mut rpo = postorder;
+    rpo.reverse();
+    let mut rpo_num = vec![usize::MAX; block_count];
+    for (idx, &b) in rpo.iter().enumerate() {
+        rpo_num[b] = idx;
+    }
+    let mut idom = vec![usize::MAX; block_count];
+    idom[0] = 0;
+
+    let intersect = |mut b1: usize, mut b2: usize, idom: &[usize]| -> usize {
+        while b1 != b2 {
+            if b1 >= block_count
+                || b2 >= block_count
+                || rpo_num[b1] == usize::MAX
+                || rpo_num[b2] == usize::MAX
+                || idom[b1] == usize::MAX
+                || idom[b2] == usize::MAX
+            {
+                return usize::MAX;
+            }
+            while rpo_num[b1] > rpo_num[b2] {
+                let next = idom[b1];
+                if next == usize::MAX || next == b1 {
+                    return usize::MAX;
+                }
+                b1 = next;
+            }
+            while rpo_num[b2] > rpo_num[b1] {
+                let next = idom[b2];
+                if next == usize::MAX || next == b2 {
+                    return usize::MAX;
+                }
+                b2 = next;
+            }
+        }
+        b1
+    };
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in rpo.iter().skip(1) {
+            let mut new_idom = usize::MAX;
+            for &p in &ir.blocks[b].preds {
+                let pi = p.0 as usize;
+                if pi >= block_count || idom[pi] == usize::MAX {
+                    continue;
+                }
+                let next = if new_idom == usize::MAX {
+                    pi
+                } else {
+                    intersect(pi, new_idom, &idom)
+                };
+                if next != usize::MAX {
+                    new_idom = next;
+                }
+            }
+            if new_idom != usize::MAX && idom[b] != new_idom {
+                idom[b] = new_idom;
+                changed = true;
+            }
+        }
+    }
+
+    let dominates = |d: usize, mut b: usize| -> bool {
+        if d >= block_count || b >= block_count || idom[d] == usize::MAX || idom[b] == usize::MAX {
+            return false;
+        }
+        loop {
+            if b == d {
+                return true;
+            }
+            let next = idom[b];
+            if next == b || next == usize::MAX {
+                return false;
+            }
+            b = next;
+        }
+    };
+
+    // 4. Verify every operand is defined and strictly dominates its use.
+    for (bi, block) in ir.blocks.iter().enumerate() {
+        if !visited[bi] {
+            continue;
+        }
+        for (pos, &vid) in block.insts.iter().enumerate() {
+            let Some(inst) = arena.inst(vid) else {
+                continue;
+            };
+            if let Op::Phi(range) = inst.op {
+                for (ai, &arg) in arena.args(range).iter().enumerate() {
+                    let Some(&pred) = block.preds.get(ai) else {
+                        continue;
+                    };
+                    let pi = pred.0 as usize;
+                    let def = def_loc.get(arg.0 as usize).copied().flatten();
+                    match def {
+                        None => errs.push(err(
+                            Some(block.id),
+                            None,
+                            Some(vid),
+                            format!("phi operand v{} is not defined in any block", arg.0),
+                        )),
+                        Some((db, _)) if !dominates(db, pi) => errs.push(err(
+                            Some(block.id),
+                            None,
+                            Some(vid),
+                            format!(
+                                "phi operand v{} defined in bb{db} does not dominate predecessor bb{pi}",
+                                arg.0
+                            ),
+                        )),
+                        Some(_) => {}
+                    }
+                }
+            } else {
+                inst.op.for_each_use(arena, |u| {
+                    let def = def_loc.get(u.0 as usize).copied().flatten();
+                    match def {
+                        None => errs.push(err(
+                            Some(block.id),
+                            None,
+                            Some(vid),
+                            format!("operand v{} is not defined in any block", u.0),
+                        )),
+                        Some((db, dp)) => {
+                            let ok = (db == bi && dp < pos) || (db != bi && dominates(db, bi));
+                            if !ok {
+                                errs.push(err(
+                                    Some(block.id),
+                                    None,
+                                    Some(vid),
+                                    format!(
+                                        "operand v{} defined at bb{db}[{dp}] does not dominate use at bb{bi}[{pos}]",
+                                        u.0
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
 }
 
 fn err(
@@ -877,6 +1250,60 @@ fn verify_inst(ctx: &VerifyCtx<'_>, vid: ValId, is_last: bool, errs: &mut Vec<Ve
                 local_label,
                 Some(vid),
                 format!("branch id {} out of range", id.0),
+            )),
+        },
+        Op::Switch(id) => match arena.switch(id) {
+            Some(sw) => {
+                if let Some(wt) = check_val(sw.target, errs)
+                    && wt != ptr_width
+                {
+                    errs.push(err(
+                        block,
+                        local_label,
+                        Some(vid),
+                        format!("switch target has width {wt}, expected {ptr_width}"),
+                    ));
+                }
+                if !arena.switch_case_range_valid(sw.cases) {
+                    errs.push(err(
+                        block,
+                        local_label,
+                        Some(vid),
+                        "switch case range out of bounds",
+                    ));
+                } else {
+                    let mut prev_va: Option<fg_core::Va> = None;
+                    for case in arena.switch_cases(sw.cases) {
+                        if let Some(prev) = prev_va
+                            && case.va <= prev
+                        {
+                            errs.push(err(
+                                block,
+                                local_label,
+                                Some(vid),
+                                format!(
+                                    "switch cases must be strictly sorted by va: {case_va} after {prev}",
+                                    case_va = case.va
+                                ),
+                            ));
+                        }
+                        prev_va = Some(case.va);
+                        if case.block.0 as usize >= ctx.block_count {
+                            errs.push(err(
+                                block,
+                                local_label,
+                                Some(vid),
+                                format!("switch target bb{} out of range", case.block.0),
+                            ));
+                        }
+                    }
+                }
+            }
+            None => errs.push(err(
+                block,
+                local_label,
+                Some(vid),
+                format!("switch id {} out of range", id.0),
             )),
         },
     }

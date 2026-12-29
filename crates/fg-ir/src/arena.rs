@@ -8,8 +8,9 @@
 //! `insts` without touching `origins`, preserving cache density.
 
 use crate::op::{
-    ArgRange, BlockId, BranchData, BranchId, CallData, CallId, ConstId, IntrinsicData, IntrinsicId,
-    Op, StorageRange, VaSpan, ValId,
+    ArgRange, BlockId, BranchData, BranchId, CallData, CallId, CallTarget, ConstId, IntrinsicData,
+    IntrinsicId, JumpTarget, Op, StorageRange, SwitchCase, SwitchCaseRange, SwitchData, SwitchId,
+    VaSpan, ValId,
 };
 use crate::pass::{PassId, PassIdx, Tier};
 use crate::storage::{StackSlotId, Storage, Width};
@@ -50,12 +51,23 @@ pub struct IrArena {
     branch_pool: Vec<BranchData>,
     intrinsic_pool: Vec<IntrinsicData>,
     storage_pool: Vec<Storage>,
+    switch_pool: Vec<SwitchData>,
+    switch_case_pool: Vec<SwitchCase>,
 }
 
 impl IrArena {
     /// Creates an empty arena.
     pub fn new() -> IrArena {
         IrArena::default()
+    }
+
+    /// Creates an empty arena pre-sized for `inst_cap` instructions and origins.
+    pub fn with_capacity(inst_cap: usize) -> IrArena {
+        IrArena {
+            insts: Vec::with_capacity(inst_cap),
+            origins: Vec::with_capacity(inst_cap),
+            ..IrArena::default()
+        }
     }
 
     /// Number of instructions in this arena.
@@ -118,13 +130,17 @@ impl IrArena {
 
     /// Expands a [`VaSpan`] into a slice of addresses.
     pub fn origin_vas(&self, span: VaSpan) -> Vec<Va> {
+        self.va_slice(&span).to_vec()
+    }
+
+    fn va_slice<'a>(&'a self, span: &'a VaSpan) -> &'a [Va] {
         match span {
-            VaSpan::None => Vec::new(),
-            VaSpan::One(va) => vec![va],
+            VaSpan::None => &[],
+            VaSpan::One(va) => std::slice::from_ref(va),
             VaSpan::Pool { start, len } => {
-                let s = start as usize;
-                let e = s + usize::from(len);
-                self.va_pool.get(s..e).unwrap_or(&[]).to_vec()
+                let s = *start as usize;
+                let e = s + usize::from(*len);
+                self.va_pool.get(s..e).unwrap_or(&[])
             }
         }
     }
@@ -150,6 +166,12 @@ impl IrArena {
     #[inline]
     pub fn inst(&self, id: ValId) -> Option<&Inst> {
         self.insts.get(id.0 as usize)
+    }
+
+    /// Mutably accesses the instruction for `id`.
+    #[inline]
+    pub fn inst_mut(&mut self, id: ValId) -> Option<&mut Inst> {
+        self.insts.get_mut(id.0 as usize)
     }
 
     /// Reads the origin record for `id`.
@@ -192,6 +214,17 @@ impl IrArena {
         self.arg_pool.get(s..e).unwrap_or(&[])
     }
 
+    /// Returns a mutable slice for `range` (empty slice if out of bounds).
+    #[inline]
+    pub fn args_mut(&mut self, range: ArgRange) -> &mut [ValId] {
+        if range.len == 0 {
+            return &mut [];
+        }
+        let s = range.start as usize;
+        let e = s.saturating_add(usize::from(range.len));
+        self.arg_pool.get_mut(s..e).unwrap_or(&mut [])
+    }
+
     /// True if `range` is completely within the argument pool.
     #[inline]
     pub fn arg_range_valid(&self, range: ArgRange) -> bool {
@@ -225,6 +258,12 @@ impl IrArena {
         self.call_pool.get(id.0 as usize)
     }
 
+    /// Mutably retrieves a [`CallData`] descriptor by ID.
+    #[inline]
+    pub fn call_mut(&mut self, id: CallId) -> Option<&mut CallData> {
+        self.call_pool.get_mut(id.0 as usize)
+    }
+
     /// Stores a [`BranchData`] descriptor and returns its [`BranchId`].
     pub fn push_branch(&mut self, data: BranchData) -> BranchId {
         let id = BranchId(u32::try_from(self.branch_pool.len()).expect("branch pool overflow"));
@@ -236,6 +275,12 @@ impl IrArena {
     #[inline]
     pub fn branch(&self, id: BranchId) -> Option<&BranchData> {
         self.branch_pool.get(id.0 as usize)
+    }
+
+    /// Mutably retrieves a [`BranchData`] descriptor by ID.
+    #[inline]
+    pub fn branch_mut(&mut self, id: BranchId) -> Option<&mut BranchData> {
+        self.branch_pool.get_mut(id.0 as usize)
     }
 
     /// Stores an [`IntrinsicData`] descriptor and returns its [`IntrinsicId`].
@@ -250,6 +295,78 @@ impl IrArena {
     #[inline]
     pub fn intrinsic(&self, id: IntrinsicId) -> Option<&IntrinsicData> {
         self.intrinsic_pool.get(id.0 as usize)
+    }
+
+    /// Mutably retrieves an [`IntrinsicData`] descriptor by ID.
+    #[inline]
+    pub fn intrinsic_mut(&mut self, id: IntrinsicId) -> Option<&mut IntrinsicData> {
+        self.intrinsic_pool.get_mut(id.0 as usize)
+    }
+
+    /// Appends a slice of [`SwitchCase`] entries to the switch-case pool.
+    pub fn push_switch_cases(&mut self, cases: &[SwitchCase]) -> SwitchCaseRange {
+        if cases.is_empty() {
+            return SwitchCaseRange::EMPTY;
+        }
+        assert!(
+            cases.len() <= u16::MAX as usize,
+            "switch case range exceeds u16::MAX"
+        );
+        let start = u32::try_from(self.switch_case_pool.len()).expect("switch case pool overflow");
+        self.switch_case_pool.extend_from_slice(cases);
+        SwitchCaseRange {
+            start,
+            len: cases.len() as u16,
+        }
+    }
+
+    /// Returns the slice for `range` (empty slice if out of bounds).
+    #[inline]
+    pub fn switch_cases(&self, range: SwitchCaseRange) -> &[SwitchCase] {
+        if range.len == 0 {
+            return &[];
+        }
+        let s = range.start as usize;
+        let e = s.saturating_add(usize::from(range.len));
+        self.switch_case_pool.get(s..e).unwrap_or(&[])
+    }
+
+    /// Returns a mutable slice for `range` (empty slice if out of bounds).
+    #[inline]
+    pub fn switch_cases_mut(&mut self, range: SwitchCaseRange) -> &mut [SwitchCase] {
+        if range.len == 0 {
+            return &mut [];
+        }
+        let s = range.start as usize;
+        let e = s.saturating_add(usize::from(range.len));
+        self.switch_case_pool.get_mut(s..e).unwrap_or(&mut [])
+    }
+
+    /// True if `range` is completely within the switch-case pool.
+    #[inline]
+    pub fn switch_case_range_valid(&self, range: SwitchCaseRange) -> bool {
+        range.len == 0
+            || (range.start as usize).saturating_add(usize::from(range.len))
+                <= self.switch_case_pool.len()
+    }
+
+    /// Stores a [`SwitchData`] descriptor and returns its [`SwitchId`].
+    pub fn push_switch(&mut self, data: SwitchData) -> SwitchId {
+        let id = SwitchId(u32::try_from(self.switch_pool.len()).expect("switch pool overflow"));
+        self.switch_pool.push(data);
+        id
+    }
+
+    /// Retrieves a [`SwitchData`] descriptor by ID.
+    #[inline]
+    pub fn switch(&self, id: SwitchId) -> Option<&SwitchData> {
+        self.switch_pool.get(id.0 as usize)
+    }
+
+    /// Mutably retrieves a [`SwitchData`] descriptor by ID.
+    #[inline]
+    pub fn switch_mut(&mut self, id: SwitchId) -> Option<&mut SwitchData> {
+        self.switch_pool.get_mut(id.0 as usize)
     }
 
     /// Appends a slice of [`Storage`] entries to the storage pool.
@@ -380,5 +497,284 @@ impl IrFunction {
             self.blocks.iter_mut().map(|b| &mut b.insts),
             &self.arena,
         )
+    }
+
+    /// Rebuilds the backing arena keeping only instructions referenced by
+    /// `self.blocks[*].insts` in deterministic order, renumbering live values
+    /// densely `0..M` and dropping dead side-table entries. Returns the number
+    /// of removed arena instructions.
+    pub fn compact(&mut self) -> usize {
+        let old_len = self.arena.len();
+        let mut map = vec![ValId(u32::MAX); old_len];
+        let mut live_order = Vec::with_capacity(old_len);
+        for block in &self.blocks {
+            for &vid in &block.insts {
+                let idx = vid.0 as usize;
+                if idx < old_len && map[idx].0 == u32::MAX {
+                    let new_id = ValId(u32::try_from(live_order.len()).expect("IrArena overflow"));
+                    map[idx] = new_id;
+                    live_order.push(vid);
+                }
+            }
+        }
+        let map_val = |v: ValId| -> ValId {
+            map.get(v.0 as usize)
+                .copied()
+                .filter(|m| m.0 != u32::MAX)
+                .unwrap_or(v)
+        };
+        let mut new_arena = IrArena::with_capacity(live_order.len());
+        let mut tmp_vals: Vec<ValId> = Vec::new();
+        for &old_id in &live_order {
+            let Some(&inst) = self.arena.inst(old_id) else {
+                continue;
+            };
+            let old_orig = self.arena.origin(old_id).unwrap_or(Origin {
+                insns: VaSpan::None,
+                pass: PassIdx(0),
+                rewrite_of: None,
+            });
+            let pass_id = self
+                .arena
+                .pass(old_orig.pass)
+                .unwrap_or(PassId::ARENA_COMPACT);
+            let pass = new_arena.intern_pass(pass_id);
+            let insns = match old_orig.insns {
+                VaSpan::None => VaSpan::None,
+                VaSpan::One(va) => VaSpan::One(va),
+                VaSpan::Pool { .. } => new_arena.intern_vas(self.arena.va_slice(&old_orig.insns)),
+            };
+            let rewrite_of = old_orig
+                .rewrite_of
+                .and_then(|old| map.get(old.0 as usize).copied())
+                .filter(|m| m.0 != u32::MAX);
+            let origin = Origin {
+                insns,
+                pass,
+                rewrite_of,
+            };
+
+            let op = match inst.op {
+                Op::Const(c) => Op::Const(c),
+                Op::Const128(cid) => {
+                    let val = self.arena.const128(cid).unwrap_or(0);
+                    Op::Const128(new_arena.push_const128(val))
+                }
+                Op::Undef => Op::Undef,
+                Op::Read(s) => Op::Read(s),
+                Op::Param { index, storage } => Op::Param { index, storage },
+                Op::Add(a, b) => Op::Add(map_val(a), map_val(b)),
+                Op::Sub(a, b) => Op::Sub(map_val(a), map_val(b)),
+                Op::Mul(a, b) => Op::Mul(map_val(a), map_val(b)),
+                Op::UMulH(a, b) => Op::UMulH(map_val(a), map_val(b)),
+                Op::SMulH(a, b) => Op::SMulH(map_val(a), map_val(b)),
+                Op::UDiv(a, b) => Op::UDiv(map_val(a), map_val(b)),
+                Op::SDiv(a, b) => Op::SDiv(map_val(a), map_val(b)),
+                Op::URem(a, b) => Op::URem(map_val(a), map_val(b)),
+                Op::SRem(a, b) => Op::SRem(map_val(a), map_val(b)),
+                Op::Neg(a) => Op::Neg(map_val(a)),
+                Op::CarryAdd(a, b) => Op::CarryAdd(map_val(a), map_val(b)),
+                Op::OverflowAdd(a, b) => Op::OverflowAdd(map_val(a), map_val(b)),
+                Op::CarryAdc(a, b, c) => Op::CarryAdc(map_val(a), map_val(b), map_val(c)),
+                Op::OverflowAdc(a, b, c) => Op::OverflowAdc(map_val(a), map_val(b), map_val(c)),
+                Op::CarrySub(a, b) => Op::CarrySub(map_val(a), map_val(b)),
+                Op::OverflowSub(a, b) => Op::OverflowSub(map_val(a), map_val(b)),
+                Op::CarrySbb(a, b, c) => Op::CarrySbb(map_val(a), map_val(b), map_val(c)),
+                Op::OverflowSbb(a, b, c) => Op::OverflowSbb(map_val(a), map_val(b), map_val(c)),
+                Op::Parity(a) => Op::Parity(map_val(a)),
+                Op::And(a, b) => Op::And(map_val(a), map_val(b)),
+                Op::Or(a, b) => Op::Or(map_val(a), map_val(b)),
+                Op::Xor(a, b) => Op::Xor(map_val(a), map_val(b)),
+                Op::Not(a) => Op::Not(map_val(a)),
+                Op::Shl(a, b) => Op::Shl(map_val(a), map_val(b)),
+                Op::LShr(a, b) => Op::LShr(map_val(a), map_val(b)),
+                Op::AShr(a, b) => Op::AShr(map_val(a), map_val(b)),
+                Op::Rol(a, b) => Op::Rol(map_val(a), map_val(b)),
+                Op::Ror(a, b) => Op::Ror(map_val(a), map_val(b)),
+                Op::PopCount(a) => Op::PopCount(map_val(a)),
+                Op::Clz(a) => Op::Clz(map_val(a)),
+                Op::Ctz(a) => Op::Ctz(map_val(a)),
+                Op::BitReverse(a) => Op::BitReverse(map_val(a)),
+                Op::ByteSwap(a) => Op::ByteSwap(map_val(a)),
+                Op::ZExt(a) => Op::ZExt(map_val(a)),
+                Op::SExt(a) => Op::SExt(map_val(a)),
+                Op::Trunc(a) => Op::Trunc(map_val(a)),
+                Op::Extract { src, lo } => Op::Extract {
+                    src: map_val(src),
+                    lo,
+                },
+                Op::Concat(hi, lo) => Op::Concat(map_val(hi), map_val(lo)),
+                Op::Eq(a, b) => Op::Eq(map_val(a), map_val(b)),
+                Op::Ne(a, b) => Op::Ne(map_val(a), map_val(b)),
+                Op::ULt(a, b) => Op::ULt(map_val(a), map_val(b)),
+                Op::ULe(a, b) => Op::ULe(map_val(a), map_val(b)),
+                Op::SLt(a, b) => Op::SLt(map_val(a), map_val(b)),
+                Op::SLe(a, b) => Op::SLe(map_val(a), map_val(b)),
+                Op::Select {
+                    cond,
+                    if_true,
+                    if_false,
+                } => Op::Select {
+                    cond: map_val(cond),
+                    if_true: map_val(if_true),
+                    if_false: map_val(if_false),
+                },
+                Op::FAdd(a, b, p) => Op::FAdd(map_val(a), map_val(b), p),
+                Op::FSub(a, b, p) => Op::FSub(map_val(a), map_val(b), p),
+                Op::FMul(a, b, p) => Op::FMul(map_val(a), map_val(b), p),
+                Op::FDiv(a, b, p) => Op::FDiv(map_val(a), map_val(b), p),
+                Op::FSqrt(a, p) => Op::FSqrt(map_val(a), p),
+                Op::FRound(a, r, p) => Op::FRound(map_val(a), r, p),
+                Op::FNeg(a) => Op::FNeg(map_val(a)),
+                Op::FAbs(a) => Op::FAbs(map_val(a)),
+                Op::FMAdd { args, policy } => {
+                    tmp_vals.clear();
+                    tmp_vals.extend(self.arena.args(args).iter().copied().map(map_val));
+                    let new_args = new_arena.push_args(&tmp_vals);
+                    Op::FMAdd {
+                        args: new_args,
+                        policy,
+                    }
+                }
+                Op::FMin(a, b, m, p) => Op::FMin(map_val(a), map_val(b), m, p),
+                Op::FMax(a, b, m, p) => Op::FMax(map_val(a), map_val(b), m, p),
+                Op::FCmp(a, b, k) => Op::FCmp(map_val(a), map_val(b), k),
+                Op::FCvtFloat(a, p) => Op::FCvtFloat(map_val(a), p),
+                Op::FCvtIntToFloat { src, signed } => Op::FCvtIntToFloat {
+                    src: map_val(src),
+                    signed,
+                },
+                Op::FCvtFloatToInt {
+                    src,
+                    signed,
+                    round,
+                    mode,
+                } => Op::FCvtFloatToInt {
+                    src: map_val(src),
+                    signed,
+                    round,
+                    mode,
+                },
+                Op::Load {
+                    addr,
+                    space,
+                    endian,
+                } => Op::Load {
+                    addr: map_val(addr),
+                    space,
+                    endian,
+                },
+                Op::Store {
+                    addr,
+                    val,
+                    space,
+                    endian,
+                } => Op::Store {
+                    addr: map_val(addr),
+                    val: map_val(val),
+                    space,
+                    endian,
+                },
+                Op::Write { dst, val } => Op::Write {
+                    dst,
+                    val: map_val(val),
+                },
+                Op::Phi(args) => {
+                    tmp_vals.clear();
+                    tmp_vals.extend(self.arena.args(args).iter().copied().map(map_val));
+                    Op::Phi(new_arena.push_args(&tmp_vals))
+                }
+                Op::Call(id) => {
+                    let data = self.arena.call(id).copied().map(|call| {
+                        let target = match call.target {
+                            CallTarget::Direct(va) => CallTarget::Direct(va),
+                            CallTarget::Indirect(t) => CallTarget::Indirect(map_val(t)),
+                        };
+                        tmp_vals.clear();
+                        tmp_vals.extend(self.arena.args(call.args).iter().copied().map(map_val));
+                        let args = new_arena.push_args(&tmp_vals);
+                        tmp_vals.clear();
+                        tmp_vals.extend(self.arena.args(call.rets).iter().copied().filter_map(
+                            |v| map.get(v.0 as usize).copied().filter(|m| m.0 != u32::MAX),
+                        ));
+                        let rets = new_arena.push_args(&tmp_vals);
+                        CallData {
+                            target,
+                            args,
+                            rets,
+                            conv: call.conv,
+                        }
+                    });
+                    let Some(data) = data else {
+                        continue;
+                    };
+                    Op::Call(new_arena.push_call(data))
+                }
+                Op::Intrinsic(id) => {
+                    let Some(intr) = self.arena.intrinsic(id) else {
+                        continue;
+                    };
+                    tmp_vals.clear();
+                    tmp_vals.extend(self.arena.args(intr.args).iter().copied().map(map_val));
+                    let args = new_arena.push_args(&tmp_vals);
+                    let defs = new_arena.push_storages(self.arena.storages(intr.defs));
+                    let uses = new_arena.push_storages(self.arena.storages(intr.uses));
+                    let data = IntrinsicData {
+                        name: intr.name.clone(),
+                        args,
+                        defs,
+                        uses,
+                        reads_mem: intr.reads_mem,
+                        writes_mem: intr.writes_mem,
+                        may_trap: intr.may_trap,
+                    };
+                    Op::Intrinsic(new_arena.push_intrinsic(data))
+                }
+                Op::Trap(k) => Op::Trap(k),
+                Op::Jump(target) => Op::Jump(match target {
+                    JumpTarget::Indirect(v) => JumpTarget::Indirect(map_val(v)),
+                    other => other,
+                }),
+                Op::Branch(id) => {
+                    let Some(br) = self.arena.branch(id).copied() else {
+                        continue;
+                    };
+                    let taken = match br.taken {
+                        JumpTarget::Indirect(v) => JumpTarget::Indirect(map_val(v)),
+                        other => other,
+                    };
+                    let fallthrough = match br.fallthrough {
+                        JumpTarget::Indirect(v) => JumpTarget::Indirect(map_val(v)),
+                        other => other,
+                    };
+                    Op::Branch(new_arena.push_branch(BranchData {
+                        cond: map_val(br.cond),
+                        taken,
+                        fallthrough,
+                    }))
+                }
+                Op::Switch(id) => {
+                    let Some(sw) = self.arena.switch(id).copied() else {
+                        continue;
+                    };
+                    let cases = new_arena.push_switch_cases(self.arena.switch_cases(sw.cases));
+                    Op::Switch(new_arena.push_switch(SwitchData {
+                        target: map_val(sw.target),
+                        cases,
+                    }))
+                }
+                Op::Ret => Op::Ret,
+            };
+            new_arena.push(op, inst.width, origin);
+        }
+
+        for block in &mut self.blocks {
+            for vid in &mut block.insts {
+                *vid = map_val(*vid);
+            }
+        }
+        let new_len = new_arena.len();
+        self.arena = new_arena;
+        old_len.saturating_sub(new_len)
     }
 }
