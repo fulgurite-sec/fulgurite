@@ -29,8 +29,9 @@ pub use arena::{Inst, IrArena, IrBlock, IrFunction, Origin, StackSlotInfo};
 pub use effect::{Addr, BinOp, Cond, Effect, Flags, Index, Reg, RegPart, Value};
 pub use eval::{
     EvalError, EvalState, EvalStop, EvalVal, PagedMemory, eval_function, eval_lifted_insn,
+    eval_pure_op,
 };
-pub use format::{FormatOptions, format_function, format_lifted_insn};
+pub use format::{FormatOptions, format_function, format_inst, format_lifted_insn};
 pub use insn::{Access, DecodeError, Flow, Insn, InsnBytes, MemRef, Mode};
 pub use lir::{LiftedInsn, LirBuilder, LirFunction, MicroBlock};
 pub use mir::MirFunction;

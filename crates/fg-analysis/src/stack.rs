@@ -209,31 +209,19 @@ pub fn analyze_stack(
     analyze_stack_with_cfi(ir, rf, trace, opts, bin, file, None)
 }
 
-/// Same as [`analyze_stack`], accepting a pre-opened [`EhFrameCfi`] so callers
-/// analyzing many functions in one ELF binary avoid reopening `.eh_frame` per
-/// function.
-pub fn analyze_stack_with_cfi(
+pub(crate) type StackBaseDerivations = Vec<Option<(Option<u32>, i64)>>;
+
+/// Computes whole-SSA affine [`StackVal`]s and stack-base derivations for every
+/// [`ValId`] in `ir` via bounded fixed-point iteration.
+pub(crate) fn compute_stack_vals(
     ir: &IrFunction,
     rf: &RegisterFile,
-    trace: &SsaRegTrace,
-    opts: &StackOptions<'_>,
-    bin: Option<&LoadedBinary>,
-    file: Option<&[u8]>,
-    preopened_cfi: Option<&EhFrameCfi<'_>>,
-) -> StackAnalysis {
-    let n_blocks = ir.blocks.len();
+) -> (Vec<StackVal>, StackBaseDerivations) {
     let n_vals = ir.arena.len();
     let ptr_w = ir.ptr_width;
-    let ptr_bytes = i64::from(ptr_w.bytes().unwrap_or(8));
-
     let mut vals = vec![StackVal::Top; n_vals];
-    // Tracks `(aligned_base, base_offset)` for values derived from a stack address
-    // (including dynamic array indexing) so escapes can be attributed accurately.
     let mut derived: Vec<Option<(Option<u32>, i64)>> = vec![None; n_vals];
     let mut sp_spills: BTreeMap<i64, StackVal> = BTreeMap::new();
-    let mut has_dynamic_alloc = false;
-    let mut has_realignment = false;
-    let mut uses_fp = false;
 
     let max_rounds = 32usize;
     for _round in 0..max_rounds {
@@ -287,6 +275,29 @@ pub fn analyze_stack_with_cfi(
             break;
         }
     }
+    (vals, derived)
+}
+
+/// Same as [`analyze_stack`], accepting a pre-opened [`EhFrameCfi`] so callers
+/// analyzing many functions in one ELF binary avoid reopening `.eh_frame` per
+/// function.
+pub fn analyze_stack_with_cfi(
+    ir: &IrFunction,
+    rf: &RegisterFile,
+    trace: &SsaRegTrace,
+    opts: &StackOptions<'_>,
+    bin: Option<&LoadedBinary>,
+    file: Option<&[u8]>,
+    preopened_cfi: Option<&EhFrameCfi<'_>>,
+) -> StackAnalysis {
+    let n_blocks = ir.blocks.len();
+    let ptr_w = ir.ptr_width;
+    let ptr_bytes = i64::from(ptr_w.bytes().unwrap_or(8));
+
+    let (vals, derived) = compute_stack_vals(ir, rf);
+    let mut has_dynamic_alloc = false;
+    let mut has_realignment = false;
+    let mut uses_fp = false;
 
     let lookup_val = |v: Option<ValId>| -> StackVal {
         v.and_then(|id| vals.get(id.0 as usize).copied())

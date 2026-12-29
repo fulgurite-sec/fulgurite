@@ -199,6 +199,20 @@ impl PagedMemory {
         Ok(())
     }
 
+    /// Writes `len` undefined bytes at `addr` in `space`.
+    pub fn write_undef_bytes(
+        &mut self,
+        space: AddrSpace,
+        addr: u64,
+        len: usize,
+    ) -> Result<(), EvalError> {
+        for i in 0..len {
+            let cur = addr.wrapping_add(i as u64);
+            self.write_byte(space, cur, 0, 0xFF)?;
+        }
+        Ok(())
+    }
+
     /// Reads `len` defined/undefined bytes starting at `addr` in `space`.
     pub fn read_bytes(
         &self,
@@ -580,6 +594,11 @@ pub fn eval_function(
         return Ok(EvalStop::Fallthrough);
     }
     state.vals.clear();
+    if state.stack_slots.len() < ir.stack_slots.len() {
+        for slot in &ir.stack_slots[state.stack_slots.len()..] {
+            state.stack_slots.push(EvalVal::undefined(slot.width));
+        }
+    }
     let mut cur = 0usize;
     let mut prev: Option<usize> = None;
     loop {
@@ -662,19 +681,18 @@ enum StepOutcome {
     Stop(EvalStop),
 }
 
-fn eval_inst(
+/// Evaluates a pure value [`Op`] (constants, integer/bit/flag ops, slicing,
+/// comparisons, `Select`, and IEEE-754 scalar FP ops) using `get_val` to
+/// resolve operands.
+///
+/// Returns `Ok(None)` for stateful, memory, storage, `Phi`, `Call`,
+/// `Intrinsic`, and terminator operations.
+pub fn eval_pure_op(
+    op: Op,
+    w: Width,
     arena: &crate::arena::IrArena,
-    vid: ValId,
-    rf: &RegisterFile,
-    state: &mut EvalState,
-) -> Result<StepOutcome, EvalError> {
-    state.tick()?;
-    let inst = arena
-        .inst(vid)
-        .ok_or_else(|| EvalError::InvalidIr(format!("instruction v{} missing", vid.0)))?;
-    let w = inst.width;
-    let op = inst.op;
-
+    mut get_val: impl FnMut(ValId) -> Result<EvalVal, EvalError>,
+) -> Result<Option<EvalVal>, EvalError> {
     let res = match op {
         Op::Const(c) => EvalVal::defined(w, u128::from(c)),
         Op::Const128(cid) => {
@@ -684,16 +702,11 @@ fn eval_inst(
             EvalVal::defined(w, c)
         }
         Op::Undef => EvalVal::undefined(w),
-        Op::Read(s) => state.read_storage(rf, s)?,
-        Op::Param { storage, .. } => match storage {
-            Some(s) => state.read_storage(rf, s)?,
-            None => EvalVal::undefined(w),
-        },
-        Op::Add(a, b) => eval_add(state.get_val(a)?, state.get_val(b)?, w),
-        Op::Sub(a, b) => eval_sub(state.get_val(a)?, state.get_val(b)?, w),
-        Op::Neg(a) => eval_sub(EvalVal::defined(w, 0), state.get_val(a)?, w),
+        Op::Add(a, b) => eval_add(get_val(a)?, get_val(b)?, w),
+        Op::Sub(a, b) => eval_sub(get_val(a)?, get_val(b)?, w),
+        Op::Neg(a) => eval_sub(EvalVal::defined(w, 0), get_val(a)?, w),
         Op::Mul(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             if va.is_defined() && vb.is_defined() {
                 EvalVal::defined(w, va.bits.wrapping_mul(vb.bits))
             } else {
@@ -701,7 +714,7 @@ fn eval_inst(
             }
         }
         Op::UMulH(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             if va.is_defined() && vb.is_defined() {
                 EvalVal::defined(w, umulh(va.bits, vb.bits, w))
             } else {
@@ -709,7 +722,7 @@ fn eval_inst(
             }
         }
         Op::SMulH(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             if va.is_defined() && vb.is_defined() {
                 EvalVal::defined(w, smulh(va.bits, vb.bits, w))
             } else {
@@ -717,7 +730,7 @@ fn eval_inst(
             }
         }
         Op::UDiv(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             if va.is_defined() && vb.is_defined() {
                 let q = va.bits.checked_div(vb.bits).unwrap_or(0);
                 EvalVal::defined(w, q)
@@ -726,7 +739,7 @@ fn eval_inst(
             }
         }
         Op::URem(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             if va.is_defined() && vb.is_defined() {
                 let r = va.bits.checked_rem(vb.bits).unwrap_or(0);
                 EvalVal::defined(w, r)
@@ -735,7 +748,7 @@ fn eval_inst(
             }
         }
         Op::SDiv(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             if va.is_defined() && vb.is_defined() {
                 let sa = sext_to_i128(va.bits, w);
                 let sb = sext_to_i128(vb.bits, w);
@@ -753,7 +766,7 @@ fn eval_inst(
             }
         }
         Op::SRem(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             if va.is_defined() && vb.is_defined() {
                 let sa = sext_to_i128(va.bits, w);
                 let sb = sext_to_i128(vb.bits, w);
@@ -768,40 +781,20 @@ fn eval_inst(
                 EvalVal::undefined(w)
             }
         }
-        Op::CarryAdd(a, b) => eval_carry_adc(
-            state.get_val(a)?,
-            state.get_val(b)?,
-            EvalVal::from_bool(false),
-        ),
-        Op::OverflowAdd(a, b) => eval_overflow_adc(
-            state.get_val(a)?,
-            state.get_val(b)?,
-            EvalVal::from_bool(false),
-        ),
-        Op::CarryAdc(a, b, c) => {
-            eval_carry_adc(state.get_val(a)?, state.get_val(b)?, state.get_val(c)?)
+        Op::CarryAdd(a, b) => eval_carry_adc(get_val(a)?, get_val(b)?, EvalVal::from_bool(false)),
+        Op::OverflowAdd(a, b) => {
+            eval_overflow_adc(get_val(a)?, get_val(b)?, EvalVal::from_bool(false))
         }
-        Op::OverflowAdc(a, b, c) => {
-            eval_overflow_adc(state.get_val(a)?, state.get_val(b)?, state.get_val(c)?)
+        Op::CarryAdc(a, b, c) => eval_carry_adc(get_val(a)?, get_val(b)?, get_val(c)?),
+        Op::OverflowAdc(a, b, c) => eval_overflow_adc(get_val(a)?, get_val(b)?, get_val(c)?),
+        Op::CarrySub(a, b) => eval_carry_sbb(get_val(a)?, get_val(b)?, EvalVal::from_bool(false)),
+        Op::OverflowSub(a, b) => {
+            eval_overflow_sbb(get_val(a)?, get_val(b)?, EvalVal::from_bool(false))
         }
-        Op::CarrySub(a, b) => eval_carry_sbb(
-            state.get_val(a)?,
-            state.get_val(b)?,
-            EvalVal::from_bool(false),
-        ),
-        Op::OverflowSub(a, b) => eval_overflow_sbb(
-            state.get_val(a)?,
-            state.get_val(b)?,
-            EvalVal::from_bool(false),
-        ),
-        Op::CarrySbb(a, b, c) => {
-            eval_carry_sbb(state.get_val(a)?, state.get_val(b)?, state.get_val(c)?)
-        }
-        Op::OverflowSbb(a, b, c) => {
-            eval_overflow_sbb(state.get_val(a)?, state.get_val(b)?, state.get_val(c)?)
-        }
+        Op::CarrySbb(a, b, c) => eval_carry_sbb(get_val(a)?, get_val(b)?, get_val(c)?),
+        Op::OverflowSbb(a, b, c) => eval_overflow_sbb(get_val(a)?, get_val(b)?, get_val(c)?),
         Op::Parity(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             let byte_mask = va.width.mask_u128() & 0xFF;
             if (va.undef & byte_mask) != 0 {
                 EvalVal::undefined(Width::W1)
@@ -810,13 +803,13 @@ fn eval_inst(
             }
         }
         Op::And(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             let out_bits = va.bits & vb.bits;
             let out_undef = (va.undef & vb.undef) | (va.undef & vb.bits) | (vb.undef & va.bits);
             EvalVal::with_undef(w, out_bits, out_undef)
         }
         Op::Or(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             let mask = w.mask_u128();
             let out_bits = va.bits | vb.bits;
             let out_undef =
@@ -824,20 +817,20 @@ fn eval_inst(
             EvalVal::with_undef(w, out_bits, out_undef)
         }
         Op::Xor(a, b) => {
-            let (va, vb) = (state.get_val(a)?, state.get_val(b)?);
+            let (va, vb) = (get_val(a)?, get_val(b)?);
             EvalVal::with_undef(w, va.bits ^ vb.bits, va.undef | vb.undef)
         }
         Op::Not(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             EvalVal::with_undef(w, !va.bits, va.undef)
         }
-        Op::Shl(a, b) => eval_shl(state.get_val(a)?, state.get_val(b)?, w),
-        Op::LShr(a, b) => eval_lshr(state.get_val(a)?, state.get_val(b)?, w),
-        Op::AShr(a, b) => eval_ashr(state.get_val(a)?, state.get_val(b)?, w),
-        Op::Rol(a, b) => eval_rol(state.get_val(a)?, state.get_val(b)?, w),
-        Op::Ror(a, b) => eval_ror(state.get_val(a)?, state.get_val(b)?, w),
+        Op::Shl(a, b) => eval_shl(get_val(a)?, get_val(b)?, w),
+        Op::LShr(a, b) => eval_lshr(get_val(a)?, get_val(b)?, w),
+        Op::AShr(a, b) => eval_ashr(get_val(a)?, get_val(b)?, w),
+        Op::Rol(a, b) => eval_rol(get_val(a)?, get_val(b)?, w),
+        Op::Ror(a, b) => eval_ror(get_val(a)?, get_val(b)?, w),
         Op::PopCount(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             if va.is_defined() {
                 EvalVal::defined(w, u128::from(va.bits.count_ones()))
             } else {
@@ -845,7 +838,7 @@ fn eval_inst(
             }
         }
         Op::Clz(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             if va.is_defined() {
                 let lead = if va.bits == 0 {
                     u32::from(w.bits())
@@ -858,7 +851,7 @@ fn eval_inst(
             }
         }
         Op::Ctz(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             if va.is_defined() {
                 let trail = if va.bits == 0 {
                     u32::from(w.bits())
@@ -871,14 +864,14 @@ fn eval_inst(
             }
         }
         Op::BitReverse(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             let shift = 128 - u32::from(w.bits());
             let b = va.bits.reverse_bits() >> shift;
             let u = va.undef.reverse_bits() >> shift;
             EvalVal::with_undef(w, b, u)
         }
         Op::ByteSwap(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             let nbytes = w.bytes().ok_or_else(|| {
                 EvalError::InvalidIr(format!("ByteSwap width {w} not byte-aligned"))
             })?;
@@ -888,11 +881,11 @@ fn eval_inst(
             EvalVal::with_undef(w, b, u)
         }
         Op::ZExt(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             EvalVal::with_undef(w, va.bits, va.undef)
         }
         Op::SExt(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             let src_sign = va.width.sign_bit_u128();
             let ext_mask = w.mask_u128() & !va.width.mask_u128();
             let (out_bits, out_undef) = if (va.undef & src_sign) != 0 {
@@ -905,11 +898,11 @@ fn eval_inst(
             EvalVal::with_undef(w, out_bits, out_undef)
         }
         Op::Trunc(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             EvalVal::with_undef(w, va.bits, va.undef)
         }
         Op::Extract { src, lo } => {
-            let vs = state.get_val(src)?;
+            let vs = get_val(src)?;
             if lo >= 128 {
                 EvalVal::defined(w, 0)
             } else {
@@ -917,8 +910,8 @@ fn eval_inst(
             }
         }
         Op::Concat(hi, lo) => {
-            let vh = state.get_val(hi)?;
-            let vl = state.get_val(lo)?;
+            let vh = get_val(hi)?;
+            let vl = get_val(lo)?;
             let lbits = vl.width.bits();
             let (hb, hu) = if lbits >= 128 {
                 (0, 0)
@@ -927,14 +920,14 @@ fn eval_inst(
             };
             EvalVal::with_undef(w, hb | vl.bits, hu | vl.undef)
         }
-        Op::Eq(a, b) => eval_cmp(state.get_val(a)?, state.get_val(b)?, |x, y, _| x == y),
-        Op::Ne(a, b) => eval_cmp(state.get_val(a)?, state.get_val(b)?, |x, y, _| x != y),
-        Op::ULt(a, b) => eval_cmp(state.get_val(a)?, state.get_val(b)?, |x, y, _| x < y),
-        Op::ULe(a, b) => eval_cmp(state.get_val(a)?, state.get_val(b)?, |x, y, _| x <= y),
-        Op::SLt(a, b) => eval_cmp(state.get_val(a)?, state.get_val(b)?, |x, y, iw| {
+        Op::Eq(a, b) => eval_cmp(get_val(a)?, get_val(b)?, |x, y, _| x == y),
+        Op::Ne(a, b) => eval_cmp(get_val(a)?, get_val(b)?, |x, y, _| x != y),
+        Op::ULt(a, b) => eval_cmp(get_val(a)?, get_val(b)?, |x, y, _| x < y),
+        Op::ULe(a, b) => eval_cmp(get_val(a)?, get_val(b)?, |x, y, _| x <= y),
+        Op::SLt(a, b) => eval_cmp(get_val(a)?, get_val(b)?, |x, y, iw| {
             sext_to_i128(x, iw) < sext_to_i128(y, iw)
         }),
-        Op::SLe(a, b) => eval_cmp(state.get_val(a)?, state.get_val(b)?, |x, y, iw| {
+        Op::SLe(a, b) => eval_cmp(get_val(a)?, get_val(b)?, |x, y, iw| {
             sext_to_i128(x, iw) <= sext_to_i128(y, iw)
         }),
         Op::Select {
@@ -942,31 +935,23 @@ fn eval_inst(
             if_true,
             if_false,
         } => {
-            let vc = state.get_val(cond)?;
+            let vc = get_val(cond)?;
             if !vc.is_defined() {
                 EvalVal::undefined(w)
             } else if vc.bits != 0 {
-                state.get_val(if_true)?
+                get_val(if_true)?
             } else {
-                state.get_val(if_false)?
+                get_val(if_false)?
             }
         }
-        Op::FAdd(a, b, policy) => {
-            eval_fp_bin(state.get_val(a)?, state.get_val(b)?, w, policy, FpBin::Add)
-        }
-        Op::FSub(a, b, policy) => {
-            eval_fp_bin(state.get_val(a)?, state.get_val(b)?, w, policy, FpBin::Sub)
-        }
-        Op::FMul(a, b, policy) => {
-            eval_fp_bin(state.get_val(a)?, state.get_val(b)?, w, policy, FpBin::Mul)
-        }
-        Op::FDiv(a, b, policy) => {
-            eval_fp_bin(state.get_val(a)?, state.get_val(b)?, w, policy, FpBin::Div)
-        }
-        Op::FSqrt(a, policy) => eval_fp_sqrt(state.get_val(a)?, w, policy),
-        Op::FRound(a, round, policy) => eval_fp_round(state.get_val(a)?, w, round, policy),
+        Op::FAdd(a, b, policy) => eval_fp_bin(get_val(a)?, get_val(b)?, w, policy, FpBin::Add),
+        Op::FSub(a, b, policy) => eval_fp_bin(get_val(a)?, get_val(b)?, w, policy, FpBin::Sub),
+        Op::FMul(a, b, policy) => eval_fp_bin(get_val(a)?, get_val(b)?, w, policy, FpBin::Mul),
+        Op::FDiv(a, b, policy) => eval_fp_bin(get_val(a)?, get_val(b)?, w, policy, FpBin::Div),
+        Op::FSqrt(a, policy) => eval_fp_sqrt(get_val(a)?, w, policy),
+        Op::FRound(a, round, policy) => eval_fp_round(get_val(a)?, w, round, policy),
         Op::FNeg(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             if !va.is_defined() {
                 EvalVal::undefined(w)
             } else {
@@ -974,7 +959,7 @@ fn eval_inst(
             }
         }
         Op::FAbs(a) => {
-            let va = state.get_val(a)?;
+            let va = get_val(a)?;
             if !va.is_defined() {
                 EvalVal::undefined(w)
             } else {
@@ -987,30 +972,57 @@ fn eval_inst(
                 return Err(EvalError::InvalidIr("FMAdd requires 3 operands".into()));
             }
             eval_fmadd(
-                state.get_val(slice[0])?,
-                state.get_val(slice[1])?,
-                state.get_val(slice[2])?,
+                get_val(slice[0])?,
+                get_val(slice[1])?,
+                get_val(slice[2])?,
                 w,
                 policy,
             )
         }
         Op::FMin(a, b, mode, policy) => {
-            eval_fminmax(state.get_val(a)?, state.get_val(b)?, w, mode, policy, false)
+            eval_fminmax(get_val(a)?, get_val(b)?, w, mode, policy, false)
         }
         Op::FMax(a, b, mode, policy) => {
-            eval_fminmax(state.get_val(a)?, state.get_val(b)?, w, mode, policy, true)
+            eval_fminmax(get_val(a)?, get_val(b)?, w, mode, policy, true)
         }
-        Op::FCmp(a, b, kind) => eval_fcmp(state.get_val(a)?, state.get_val(b)?, kind),
-        Op::FCvtFloat(src, policy) => eval_fcvt_float(state.get_val(src)?, w, policy)?,
-        Op::FCvtIntToFloat { src, signed } => {
-            eval_fcvt_int_to_float(state.get_val(src)?, signed, w)?
-        }
+        Op::FCmp(a, b, kind) => eval_fcmp(get_val(a)?, get_val(b)?, kind),
+        Op::FCvtFloat(src, policy) => eval_fcvt_float(get_val(src)?, w, policy)?,
+        Op::FCvtIntToFloat { src, signed } => eval_fcvt_int_to_float(get_val(src)?, signed, w)?,
         Op::FCvtFloatToInt {
             src,
             signed,
             round,
             mode,
-        } => eval_fcvt_float_to_int(state.get_val(src)?, signed, w, round, mode)?,
+        } => eval_fcvt_float_to_int(get_val(src)?, signed, w, round, mode)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(res))
+}
+
+fn eval_inst(
+    arena: &crate::arena::IrArena,
+    vid: ValId,
+    rf: &RegisterFile,
+    state: &mut EvalState,
+) -> Result<StepOutcome, EvalError> {
+    state.tick()?;
+    let inst = arena
+        .inst(vid)
+        .ok_or_else(|| EvalError::InvalidIr(format!("instruction v{} missing", vid.0)))?;
+    let w = inst.width;
+    let op = inst.op;
+
+    if let Some(res) = eval_pure_op(op, w, arena, |id| state.get_val(id))? {
+        state.set_val(vid, res);
+        return Ok(StepOutcome::Continue);
+    }
+
+    let res = match op {
+        Op::Read(s) => state.read_storage(rf, s)?,
+        Op::Param { storage, .. } => match storage {
+            Some(s) => state.read_storage(rf, s)?,
+            None => EvalVal::undefined(w),
+        },
         Op::Load {
             addr,
             space,
@@ -1118,6 +1130,12 @@ fn eval_inst(
             return Ok(StepOutcome::Stop(EvalStop::IndirectJump(addr)));
         }
         Op::Ret => return Ok(StepOutcome::Stop(EvalStop::Ret)),
+        _ => {
+            return Err(EvalError::InvalidIr(format!(
+                "unexpected pure op {:?} in eval_inst",
+                op
+            )));
+        }
     };
     state.set_val(vid, res);
     Ok(StepOutcome::Continue)
