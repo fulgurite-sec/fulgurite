@@ -508,12 +508,39 @@ fn format_op(
                     CallTarget::Direct(va) => format!("0x{:x}", va.0),
                     CallTarget::Indirect(t) => v(t),
                 };
-                let args: Vec<String> = arena.args(call.args).iter().map(|&a| v(a)).collect();
-                if let Some(conv) = call.conv {
+                let arg_vals = arena.args(call.args);
+                let arg_stors = arena.storages(call.arg_storages);
+                let args: Vec<String> =
+                    if !arg_stors.is_empty() && arg_stors.len() == arg_vals.len() {
+                        arg_stors
+                            .iter()
+                            .zip(arg_vals.iter())
+                            .map(|(&s, &a)| format!("{}={}", fmt_storage(s, regs), v(a)))
+                            .collect()
+                    } else {
+                        arg_vals.iter().map(|&a| v(a)).collect()
+                    };
+                let mut s = if let Some(conv) = call.conv {
                     format!("call<{conv}> {tgt}({})", args.join(", "))
                 } else {
                     format!("call {tgt}({})", args.join(", "))
+                };
+                let ret_vals = arena.args(call.rets);
+                if !ret_vals.is_empty() {
+                    let ret_stors = arena.storages(call.ret_storages);
+                    let rets: Vec<String> =
+                        if !ret_stors.is_empty() && ret_stors.len() == ret_vals.len() {
+                            ret_stors
+                                .iter()
+                                .zip(ret_vals.iter())
+                                .map(|(&st, &r)| format!("{}={}", fmt_storage(st, regs), v(r)))
+                                .collect()
+                        } else {
+                            ret_vals.iter().map(|&r| v(r)).collect()
+                        };
+                    let _ = write!(s, " -> ({})", rets.join(", "));
                 }
+                s
             }
             None => format!("<bad call {}>", id.0),
         },

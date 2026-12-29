@@ -1532,8 +1532,8 @@ fn x86_32_register_ids_match_m1_and_random_bytes_verify() {
         assert!(X86_64.registers().info_of(r).is_some());
     }
     assert_eq!(X86_64.registers().info_of(Reg(0)), None);
-    assert_eq!(X86_32.calling_conventions().len(), 3);
-    assert_eq!(X86_64.calling_conventions().len(), 2);
+    assert_eq!(X86_32.calling_conventions().len(), 5);
+    assert_eq!(X86_64.calling_conventions().len(), 4);
 
     // Random bytes must always lift cleanly into valid IR without panicking or InvalidIr.
     let mut seed = 0x517C_C1B7_2722_0A95u64;

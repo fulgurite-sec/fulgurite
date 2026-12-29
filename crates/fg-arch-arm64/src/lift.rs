@@ -162,6 +162,7 @@ pub static ARM64_REG_FILE: RegisterFile = RegisterFile {
     fp: Some(FP_REG),
     ptr_width: Width::W64,
     endian: Endian::Little,
+    call_pushes_ret_addr: false,
 };
 
 const INT_ARGS: &[Reg] = &[
@@ -199,6 +200,46 @@ const CALLEE_SAVED: &[Reg] = &[
     Reg(28),
     Reg(29),
     SP_REG,
+];
+// AAPCS64 preserves only the low 64 bits (d8..d15) of v8..v15 across calls;
+// upper 64 bits are caller-clobbered (revisit when 128-bit SIMD lands).
+const CALLEE_SAVED_LOW: &[(Reg, u16)] = &[
+    (Reg(40), 64),
+    (Reg(41), 64),
+    (Reg(42), 64),
+    (Reg(43), 64),
+    (Reg(44), 64),
+    (Reg(45), 64),
+    (Reg(46), 64),
+    (Reg(47), 64),
+];
+const GO_ARM64_INT_ARGS: &[Reg] = &[
+    Reg(0),
+    Reg(1),
+    Reg(2),
+    Reg(3),
+    Reg(4),
+    Reg(5),
+    Reg(6),
+    Reg(7),
+    Reg(8),
+    Reg(9),
+    Reg(10),
+    Reg(11),
+    Reg(12),
+    Reg(13),
+    Reg(14),
+    Reg(15),
+];
+const GO_ARM64_FP_ARGS: &[Reg] = &[
+    Reg(32),
+    Reg(33),
+    Reg(34),
+    Reg(35),
+    Reg(36),
+    Reg(37),
+    Reg(38),
+    Reg(39),
     Reg(40),
     Reg(41),
     Reg(42),
@@ -208,8 +249,10 @@ const CALLEE_SAVED: &[Reg] = &[
     Reg(46),
     Reg(47),
 ];
+const GO_ARM64_CALLEE: &[Reg] = &[Reg(28), Reg(29), SP_REG];
 
-/// Supported AArch64 calling conventions (`aapcs64`, `darwin-arm64`, `win64-arm64`).
+/// Supported AArch64 calling conventions (`aapcs64`, `darwin-arm64`,
+/// `win64-arm64`, `go-abi-internal`, `go-abi0`).
 pub static ARM64_CONVS: &[CallingConvention] = &[
     CallingConvention {
         name: "aapcs64",
@@ -218,6 +261,7 @@ pub static ARM64_CONVS: &[CallingConvention] = &[
         int_ret: INT_RET,
         fp_ret: FP_RET,
         callee_saved: CALLEE_SAVED,
+        callee_saved_low: CALLEE_SAVED_LOW,
         stack_align: 16,
         shadow_space: 0,
         red_zone: 0,
@@ -230,6 +274,7 @@ pub static ARM64_CONVS: &[CallingConvention] = &[
         int_ret: INT_RET,
         fp_ret: FP_RET,
         callee_saved: CALLEE_SAVED,
+        callee_saved_low: CALLEE_SAVED_LOW,
         stack_align: 16,
         shadow_space: 0,
         red_zone: 128,
@@ -242,6 +287,33 @@ pub static ARM64_CONVS: &[CallingConvention] = &[
         int_ret: INT_RET,
         fp_ret: FP_RET,
         callee_saved: CALLEE_SAVED,
+        callee_saved_low: CALLEE_SAVED_LOW,
+        stack_align: 16,
+        shadow_space: 0,
+        red_zone: 0,
+        cleanup: StackCleanup::Caller,
+    },
+    CallingConvention {
+        name: "go-abi-internal",
+        int_args: GO_ARM64_INT_ARGS,
+        fp_args: GO_ARM64_FP_ARGS,
+        int_ret: GO_ARM64_INT_ARGS,
+        fp_ret: GO_ARM64_FP_ARGS,
+        callee_saved: GO_ARM64_CALLEE,
+        callee_saved_low: &[],
+        stack_align: 16,
+        shadow_space: 0,
+        red_zone: 0,
+        cleanup: StackCleanup::Caller,
+    },
+    CallingConvention {
+        name: "go-abi0",
+        int_args: &[],
+        fp_args: &[],
+        int_ret: &[],
+        fp_ret: &[],
+        callee_saved: GO_ARM64_CALLEE,
+        callee_saved_low: &[],
         stack_align: 16,
         shadow_space: 0,
         red_zone: 0,

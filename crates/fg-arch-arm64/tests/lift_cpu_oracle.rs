@@ -664,11 +664,13 @@ fn arm64_metadata_fallbacks_and_block_lift() {
     assert_eq!(rf.reg_name(Reg(63)), Some("v31"));
     assert_eq!(rf.info_of(Reg(29)).map(|r| r.name), Some("x29"));
     assert_eq!(rf.info_of(Reg(99)), None);
-    assert_eq!(ARM64_CONVS.len(), 3);
+    assert_eq!(ARM64_CONVS.len(), 5);
     assert_eq!(ARM64_CONVS[0].name, "aapcs64");
     assert_eq!(ARM64_CONVS[1].name, "darwin-arm64");
     assert_eq!(ARM64_CONVS[1].red_zone, 128);
     assert_eq!(ARM64_CONVS[2].name, "win64-arm64");
+    assert_eq!(ARM64_CONVS[3].name, "go-abi-internal");
+    assert_eq!(ARM64_CONVS[4].name, "go-abi0");
 
     // Strictly 1 Op::Intrinsic for unpredictable, PAC, f16, AdvSIMD, and exclusive loads.
     let single_intrinsics = [

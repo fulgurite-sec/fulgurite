@@ -21,6 +21,7 @@ mod strtab;
 mod symtab;
 
 pub use dynamic::{DynamicEntry, DynamicStrings};
+pub use ehframe::{CfaRow, CfaRule, EhFrameCfi, FunctionCfi};
 pub use header::{ElfHeader, Ident};
 pub use note::{ElfNote, GnuProperty, NoteContent, NoteSource};
 pub use phdr::ProgramHeader;

@@ -256,6 +256,9 @@ pub struct RegisterFile {
     pub ptr_width: Width,
     /// Default byte order for memory accesses.
     pub endian: Endian,
+    /// True if call instructions push the return address onto the stack (x86/x64),
+    /// false if calls place it in a link register (AArch64).
+    pub call_pushes_ret_addr: bool,
 }
 
 impl RegisterFile {
@@ -268,6 +271,7 @@ impl RegisterFile {
         fp: None,
         ptr_width: Width::W64,
         endian: Endian::Little,
+        call_pushes_ret_addr: false,
     };
 
     /// Number of full-width registers in this file.
@@ -346,6 +350,9 @@ pub struct CallingConvention {
     pub fp_ret: &'static [Reg],
     /// Callee-saved registers preserved across calls.
     pub callee_saved: &'static [Reg],
+    /// Registers whose low `bits` are callee-saved while upper bits are
+    /// caller-clobbered (for example AAPCS64 `v8..v15` low 64 bits).
+    pub callee_saved_low: &'static [(Reg, u16)],
     /// Required stack alignment in bytes at call entry.
     pub stack_align: u8,
     /// Caller-reserved shadow/home space in bytes (e.g. 32 on Win64).

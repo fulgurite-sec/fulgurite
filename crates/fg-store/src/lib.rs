@@ -22,7 +22,7 @@ use std::path::Path;
 
 /// Bumped when the table layout or the stored JSON changes. A cache with
 /// another version is cleared when opened.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS binaries (

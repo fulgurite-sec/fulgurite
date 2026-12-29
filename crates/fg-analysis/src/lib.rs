@@ -6,9 +6,11 @@
 //! outside the fact store but projections of it (the CFG, cross-references),
 //! which are re-derived from the accepted facts.
 
+pub mod abi;
 pub mod cfg;
 pub mod lift;
 pub mod seeds;
 pub mod ssa;
+pub mod stack;
 pub mod track;
 pub mod xrefs;

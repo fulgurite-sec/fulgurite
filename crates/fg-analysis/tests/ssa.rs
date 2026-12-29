@@ -781,7 +781,10 @@ fn synthetic_ssa_self_loop_irreducible_and_barriers() {
     let cid = call_ir.arena.push_call(fg_ir::CallData {
         target: fg_ir::CallTarget::Direct(Va(0x4000)),
         args: fg_ir::ArgRange::EMPTY,
+        arg_storages: fg_ir::StorageRange::EMPTY,
         rets: fg_ir::ArgRange::EMPTY,
+        ret_storages: fg_ir::StorageRange::EMPTY,
+        sp_val: None,
         conv: None,
     });
     let call_i = call_ir.arena.push(Op::Call(cid), Width::VOID, co);
@@ -1161,7 +1164,10 @@ fn synthetic_switch_rewrite_and_abi_policy_hooks() {
     let cid = abi_ir.arena.push_call(fg_ir::CallData {
         target: fg_ir::CallTarget::Direct(Va(0x7000)),
         args: fg_ir::ArgRange::EMPTY,
+        arg_storages: fg_ir::StorageRange::EMPTY,
         rets: fg_ir::ArgRange::EMPTY,
+        ret_storages: fg_ir::StorageRange::EMPTY,
+        sp_val: None,
         conv: Some(conv.name),
     });
     let call_i = abi_ir.arena.push(Op::Call(cid), Width::VOID, orig);
@@ -1582,7 +1588,10 @@ fn barrier_restore_to_entry_param_keeps_writes() {
         let cid1 = ir.arena.push_call(fg_ir::CallData {
             target: fg_ir::CallTarget::Direct(Va(0x7000)),
             args: fg_ir::ArgRange::EMPTY,
+            arg_storages: fg_ir::StorageRange::EMPTY,
             rets: fg_ir::ArgRange::EMPTY,
+            ret_storages: fg_ir::StorageRange::EMPTY,
+            sp_val: None,
             conv: Some(conv.name),
         });
         let call1 = ir.arena.push(Op::Call(cid1), Width::VOID, orig);
@@ -1598,7 +1607,10 @@ fn barrier_restore_to_entry_param_keeps_writes() {
         let cid2 = ir.arena.push_call(fg_ir::CallData {
             target: fg_ir::CallTarget::Direct(Va(0x8000)),
             args: fg_ir::ArgRange::EMPTY,
+            arg_storages: fg_ir::StorageRange::EMPTY,
             rets: fg_ir::ArgRange::EMPTY,
+            ret_storages: fg_ir::StorageRange::EMPTY,
+            sp_val: None,
             conv: Some(conv.name),
         });
         let call2 = ir.arena.push(Op::Call(cid2), Width::VOID, orig);
@@ -1780,5 +1792,160 @@ fn barrier_restore_to_entry_param_keeps_writes() {
     assert!(
         cluster_writes_matching(&intr_ir, ret_pos, rdi, &is_param_rdi),
         "intrinsic: Write(rdi, Param(rdi)) must be emitted before ret"
+    );
+
+    // (c) Intrinsic with Storage::Temp in defs must not create a spurious SSA var
+    //     or leave Temp reads/writes after SSA construction.
+    let mut tmp_ir = LirFunction::new(Va(0xB000), Width::W64, Endian::Little).into_ir();
+    let tpass = tmp_ir.arena.intern_pass(PassId::LIFT);
+    let torig = Origin {
+        insns: VaSpan::One(Va(0xB000)),
+        pass: tpass,
+        rewrite_of: None,
+    };
+    let tbb0 = tmp_ir.push_block(Some(Va(0xB000)), vec![]);
+    let tdefs = tmp_ir
+        .arena
+        .push_storages(&[Storage::Temp(fg_ir::TempId(0)), Storage::Reg(r12)]);
+    let tiid = tmp_ir.arena.push_intrinsic(fg_ir::IntrinsicData {
+        name: "temp_def_intr".into(),
+        args: fg_ir::ArgRange::EMPTY,
+        defs: tdefs,
+        uses: fg_ir::StorageRange::EMPTY,
+        reads_mem: false,
+        writes_mem: false,
+        may_trap: false,
+    });
+    let tintr = tmp_ir.arena.push(Op::Intrinsic(tiid), Width::VOID, torig);
+    let tr_r12 = tmp_ir
+        .arena
+        .push(Op::Read(Storage::Reg(r12)), Width::W64, torig);
+    let tw_rax = tmp_ir.arena.push(
+        Op::Write {
+            dst: Storage::Reg(find_reg(&X86_64, "rax")),
+            val: tr_r12,
+        },
+        Width::VOID,
+        torig,
+    );
+    let tret = tmp_ir.arena.push(Op::Ret, Width::VOID, torig);
+    tmp_ir.blocks[tbb0.0 as usize]
+        .insts
+        .extend([tintr, tr_r12, tw_rax, tret]);
+    let mut tlog = ExplainLog::disabled();
+    construct_ssa(&mut tmp_ir, rf, &SsaOptions::default(), &mut tlog);
+    verify_ssa(&tmp_ir).expect("intrinsic with Temp def must verify");
+
+    // (d) Nested irreducible SCC: outer 2-entry loop (bb1 <-> bb2) with an inner
+    //     self-coupled phi cluster (bb3 <-> bb4) must converge via the iterative
+    //     `process_phi_set` worklist without recursion and pass verify_ssa.
+    let mut nsc = LirFunction::new(Va(0xC000), Width::W64, Endian::Little).into_ir();
+    let np = nsc.arena.intern_pass(PassId::LIFT);
+    let no = Origin {
+        insns: VaSpan::One(Va(0xC000)),
+        pass: np,
+        rewrite_of: None,
+    };
+    let rax = find_reg(&X86_64, "rax");
+    let rbx = find_reg(&X86_64, "rbx");
+    let nb0 = nsc.push_block(Some(Va(0xC000)), vec![]);
+    let nb1 = nsc.push_block(Some(Va(0xC010)), vec![nb0]);
+    let nb2 = nsc.push_block(Some(Va(0xC020)), vec![nb0, nb1]);
+    let nb3 = nsc.push_block(Some(Va(0xC030)), vec![nb1]);
+    let nb4 = nsc.push_block(Some(Va(0xC040)), vec![nb2, nb3]);
+    let nb5 = nsc.push_block(Some(Va(0xC050)), vec![nb3, nb4]);
+    nsc.blocks[nb1.0 as usize].preds.push(nb2);
+    nsc.blocks[nb3.0 as usize].preds.push(nb4);
+
+    let zero = nsc.arena.push(Op::Const(0), Width::W64, no);
+    let one = nsc.arena.push(Op::Const(1), Width::W64, no);
+    let r_rdi = nsc.arena.push(Op::Read(Storage::Reg(rdi)), Width::W64, no);
+    let w_rax0 = nsc.arena.push(
+        Op::Write {
+            dst: Storage::Reg(rax),
+            val: r_rdi,
+        },
+        Width::VOID,
+        no,
+    );
+    let w_rbx0 = nsc.arena.push(
+        Op::Write {
+            dst: Storage::Reg(rbx),
+            val: one,
+        },
+        Width::VOID,
+        no,
+    );
+    let c0 = nsc.arena.push(Op::Eq(r_rdi, zero), Width::W1, no);
+    let br0 = nsc.arena.push_branch(fg_ir::BranchData {
+        cond: c0,
+        taken: JumpTarget::Block(nb1),
+        fallthrough: JumpTarget::Block(nb2),
+    });
+    let b0 = nsc.arena.push(Op::Branch(br0), Width::VOID, no);
+    nsc.blocks[nb0.0 as usize]
+        .insts
+        .extend([zero, one, r_rdi, w_rax0, w_rbx0, c0, b0]);
+
+    let c1 = nsc.arena.push(Op::Read(Storage::Reg(rbx)), Width::W64, no);
+    let c1_eq = nsc.arena.push(Op::Eq(c1, zero), Width::W1, no);
+    let br1 = nsc.arena.push_branch(fg_ir::BranchData {
+        cond: c1_eq,
+        taken: JumpTarget::Block(nb2),
+        fallthrough: JumpTarget::Block(nb3),
+    });
+    let b1 = nsc.arena.push(Op::Branch(br1), Width::VOID, no);
+    nsc.blocks[nb1.0 as usize].insts.extend([c1, c1_eq, b1]);
+
+    let c2 = nsc.arena.push(Op::Read(Storage::Reg(rbx)), Width::W64, no);
+    let c2_eq = nsc.arena.push(Op::Eq(c2, zero), Width::W1, no);
+    let br2 = nsc.arena.push_branch(fg_ir::BranchData {
+        cond: c2_eq,
+        taken: JumpTarget::Block(nb1),
+        fallthrough: JumpTarget::Block(nb4),
+    });
+    let b2 = nsc.arena.push(Op::Branch(br2), Width::VOID, no);
+    nsc.blocks[nb2.0 as usize].insts.extend([c2, c2_eq, b2]);
+
+    let c3 = nsc.arena.push(Op::Read(Storage::Reg(rbx)), Width::W64, no);
+    let c3_eq = nsc.arena.push(Op::Eq(c3, zero), Width::W1, no);
+    let br3 = nsc.arena.push_branch(fg_ir::BranchData {
+        cond: c3_eq,
+        taken: JumpTarget::Block(nb4),
+        fallthrough: JumpTarget::Block(nb5),
+    });
+    let b3 = nsc.arena.push(Op::Branch(br3), Width::VOID, no);
+    nsc.blocks[nb3.0 as usize].insts.extend([c3, c3_eq, b3]);
+
+    let c4 = nsc.arena.push(Op::Read(Storage::Reg(rbx)), Width::W64, no);
+    let c4_eq = nsc.arena.push(Op::Eq(c4, zero), Width::W1, no);
+    let br4 = nsc.arena.push_branch(fg_ir::BranchData {
+        cond: c4_eq,
+        taken: JumpTarget::Block(nb3),
+        fallthrough: JumpTarget::Block(nb5),
+    });
+    let b4 = nsc.arena.push(Op::Branch(br4), Width::VOID, no);
+    nsc.blocks[nb4.0 as usize].insts.extend([c4, c4_eq, b4]);
+
+    let r_rax_end = nsc.arena.push(Op::Read(Storage::Reg(rax)), Width::W64, no);
+    let w_rax_end = nsc.arena.push(
+        Op::Write {
+            dst: Storage::Reg(rax),
+            val: r_rax_end,
+        },
+        Width::VOID,
+        no,
+    );
+    let nret = nsc.arena.push(Op::Ret, Width::VOID, no);
+    nsc.blocks[nb5.0 as usize]
+        .insts
+        .extend([r_rax_end, w_rax_end, nret]);
+
+    let mut nlog = ExplainLog::disabled();
+    let nstats = construct_ssa(&mut nsc, rf, &SsaOptions::default(), &mut nlog);
+    verify_ssa(&nsc).expect("nested irreducible SCC SSA must verify");
+    assert!(
+        nstats.scc_phis_removed >= 1,
+        "expected redundant nested-SCC phis removed, got {nstats:?}"
     );
 }

@@ -228,6 +228,12 @@ impl<'a> Image<'a> {
         Ok(self.uint(rva, 4)?.map(|v| v as u32))
     }
 
+    /// Reads `len` raw bytes at `rva`, if they all come from the file.
+    pub fn bytes(&self, rva: u64, len: u64) -> Result<&[u8], RvaError> {
+        let off = self.offset(rva, len)?;
+        self.view.bytes(off, len).map_err(|_| RvaError::ZeroFill)
+    }
+
     /// Reads a NUL-terminated string at `rva` (at most `max` bytes, within one region).
     pub fn cstr(&self, rva: u64, max: u64) -> Result<Option<Field<String>>, RvaError> {
         let r = self.region(rva).ok_or(RvaError::Unmapped)?;

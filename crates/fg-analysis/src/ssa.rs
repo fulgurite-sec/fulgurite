@@ -10,24 +10,109 @@
 //! [`ExitLiveOut`] so Step 4 uses conservative pre-ABI barriers and Step 5 can
 //! plug in exact ABI conventions without changing the SSA engine.
 
+use fg_core::Va;
 use fg_ir::{
-    ArgRange, BlockId, CallingConvention, ExplainEntry, ExplainLog, IrFunction, JumpTarget, Op,
-    Origin, PassId, PassIdx, RegisterFile, Storage, VaSpan, ValId, Width,
+    ArgRange, BlockId, CallTarget, CallingConvention, ExplainEntry, ExplainLog, IrFunction,
+    JumpTarget, Op, Origin, PassId, PassIdx, RegisterFile, StackCleanup, Storage, VaSpan, ValId,
+    Width,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 const NONE_VAL: ValId = ValId(u32::MAX);
 const MAX_DENSE_DEF_CELLS: usize = 4_000_000;
 
+/// Special stack-probe helper behavior (for example Win64 `__chkstk` or Rust
+/// `__probestack`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StackProbeKind {
+    /// Normal call following its calling convention.
+    #[default]
+    None,
+    /// Preserves all GPRs and FP registers (Win64 `__chkstk`, `___chkstk_ms`).
+    PreserveAll,
+    /// Preserves GPRs/FP registers and subtracts pre-call `eax`/`rax` from `sp`
+    /// after popping the return address (32-bit `_alloca_probe` / `_chkstk`).
+    SubEax,
+}
+
+/// Resolved ABI effect for a single [`Op::Call`] site.
+#[derive(Clone, Copy, Debug)]
+pub struct CallSiteEffect<'a> {
+    /// Calling convention active at this call site.
+    pub conv: &'a CallingConvention,
+    /// Signed byte adjustment applied to `sp` after the call returns (for
+    /// example `+8` on x86-64 caller cleanup, `+4 + N` on x86-32 stdcall with
+    /// `N`-byte callee cleanup, `0` on AArch64). `None` means callee cleanup is
+    /// unknown and `sp` must be clobbered.
+    pub sp_pop_after_call: Option<i64>,
+    /// Optional stack-probe helper semantics.
+    pub probe: StackProbeKind,
+}
+
+impl<'a> CallSiteEffect<'a> {
+    /// Derives the default effect for `conv` on `rf`.
+    pub fn from_conv(conv: &'a CallingConvention, rf: &RegisterFile) -> CallSiteEffect<'a> {
+        let sp_pop_after_call = if rf.call_pushes_ret_addr {
+            match conv.cleanup {
+                StackCleanup::Caller => rf.ptr_width.bytes().map(i64::from),
+                StackCleanup::Callee => None,
+            }
+        } else {
+            Some(0)
+        };
+        CallSiteEffect {
+            conv,
+            sp_pop_after_call,
+            probe: StackProbeKind::None,
+        }
+    }
+}
+
+/// Per-call-site resolver callback used by [`CallEffect::PerSite`].
+pub type CallSiteResolver<'a> = dyn Fn(CallTarget, Option<Va>) -> CallSiteEffect<'a> + 'a;
+
 /// Policy describing which registers a [`Op::Call`] reads and preserves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum CallEffect<'a> {
     /// Conservative pre-ABI barrier: calls may read any register modified so
     /// far and clobber all active registers and flags.
     Conservative,
-    /// ABI-driven barrier: calls pass `int_args`/`fp_args`/`sp` and preserve
-    /// `callee_saved` registers.
+    /// Single ABI-driven barrier applied to every call site in the function.
     Abi(&'a CallingConvention),
+    /// Per-call-site ABI resolver allowing mixed calling conventions, callee
+    /// cleanup deltas, and stack-probe helpers within one function.
+    PerSite(&'a CallSiteResolver<'a>),
+}
+
+impl fmt::Debug for CallEffect<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CallEffect::Conservative => f.write_str("Conservative"),
+            CallEffect::Abi(cc) => f.debug_tuple("Abi").field(&cc.name).finish(),
+            CallEffect::PerSite(_) => f.write_str("PerSite(<fn>)"),
+        }
+    }
+}
+
+/// Compact `sp`/`fp` SSA value trace recorded during [`construct_ssa_with_trace`]
+/// for direct consumption by stack-pointer tracking and CFA verification.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SsaRegTrace {
+    /// True if the function reads or writes the stack pointer anywhere.
+    pub sp_touched: bool,
+    /// SSA value of `sp` entering each basic block (indexed by `BlockId`).
+    pub block_entry_sp: Vec<Option<ValId>>,
+    /// SSA value of `sp` exiting each basic block (indexed by `BlockId`).
+    pub block_exit_sp: Vec<Option<ValId>>,
+    /// SSA value of `fp` entering each basic block (indexed by `BlockId`).
+    pub block_entry_fp: Vec<Option<ValId>>,
+    /// SSA value of `fp` exiting each basic block (indexed by `BlockId`).
+    pub block_exit_fp: Vec<Option<ValId>>,
+    /// Every in-block `sp` update as `(block, source_va, new_val)`.
+    pub sp_updates: Vec<(BlockId, Option<Va>, ValId)>,
+    /// Every in-block `fp` update as `(block, source_va, new_val)`.
+    pub fp_updates: Vec<(BlockId, Option<Va>, ValId)>,
 }
 
 /// Policy describing which modified registers are written out at function
@@ -139,10 +224,10 @@ enum ReadFrame {
     },
 }
 
-struct SsaBuilder<'a> {
+struct SsaBuilder<'a, 'b> {
     ir: &'a mut IrFunction,
     rf: &'a RegisterFile,
-    opts: SsaOptions<'a>,
+    opts: SsaOptions<'b>,
     ssa_pass: PassIdx,
     active: Vec<Storage>,
     reg_to_var: Vec<u32>,
@@ -150,6 +235,8 @@ struct SsaBuilder<'a> {
     other_to_var: BTreeMap<Storage, usize>,
     var_width: Vec<Width>,
     written_regs: Vec<usize>,
+    sp_var: Option<usize>,
+    fp_var: Option<usize>,
     has_barriers: bool,
     current_def: DefTable,
     sealed: Vec<bool>,
@@ -167,7 +254,7 @@ struct SsaBuilder<'a> {
     stats: SsaStats,
 }
 
-impl<'a> SsaBuilder<'a> {
+impl<'a, 'b> SsaBuilder<'a, 'b> {
     #[inline]
     fn var_of(&self, s: Storage) -> Option<usize> {
         match s {
@@ -523,14 +610,41 @@ impl<'a> SsaBuilder<'a> {
         matches!(self.active[var], Storage::Reg(r) if regs.contains(&r))
     }
 
-    fn emit_call_writes(&mut self, bb: usize, orig: Origin, log: &mut ExplainLog) {
+    fn resolve_call_effect(&self, cid: fg_ir::CallId, orig: Origin) -> Option<CallSiteEffect<'b>> {
+        match self.opts.call_effect {
+            CallEffect::Conservative => None,
+            CallEffect::Abi(cc) => Some(CallSiteEffect::from_conv(cc, self.rf)),
+            CallEffect::PerSite(f) => {
+                let target = self.ir.arena.call(cid)?.target;
+                let va = match orig.insns {
+                    VaSpan::One(v) => Some(v),
+                    _ => None,
+                };
+                Some(f(target, va))
+            }
+        }
+    }
+
+    fn emit_call_writes(
+        &mut self,
+        bb: usize,
+        orig: Origin,
+        site: Option<CallSiteEffect<'b>>,
+        log: &mut ExplainLog,
+    ) {
         for wi in 0..self.written_regs.len() {
             let var = self.written_regs[wi];
-            let include = match self.opts.call_effect {
-                CallEffect::Conservative => true,
-                CallEffect::Abi(cc) => {
+            let include = match site {
+                None => true,
+                Some(eff) => {
+                    let cc = eff.conv;
+                    let is_sub_eax_arg = eff.probe == StackProbeKind::SubEax
+                        && self.rf.regs.first().is_some_and(
+                            |r| matches!(self.active[var], Storage::Reg(ar) if ar == r.reg),
+                        );
                     self.reg_in_slice(var, cc.int_args)
                         || self.reg_in_slice(var, cc.fp_args)
+                        || is_sub_eax_arg
                         || matches!(self.active[var], Storage::Reg(r) if self.rf.sp == Some(r))
                 }
             };
@@ -543,32 +657,153 @@ impl<'a> SsaBuilder<'a> {
         }
     }
 
-    fn emit_call_clobbers(&mut self, bb: usize, orig: Origin) {
+    fn emit_call_clobbers(
+        &mut self,
+        bb: usize,
+        orig: Origin,
+        site: Option<CallSiteEffect<'b>>,
+        sp_before: Option<ValId>,
+        probe_arg_before: Option<ValId>,
+        log: &mut ExplainLog,
+    ) -> Option<ValId> {
+        // Capture pre-call values for registers whose low bits are callee-saved
+        // (for example AAPCS64 v8..v15 low 64 bits) before clobbering anything.
+        let mut partial_saves: Vec<(usize, ValId, u16)> = Vec::new();
+        if let Some(eff) = site
+            && !matches!(
+                eff.probe,
+                StackProbeKind::PreserveAll | StackProbeKind::SubEax
+            )
+        {
+            for &(reg, keep_bits) in eff.conv.callee_saved_low {
+                if let Some(var) = self.var_of(Storage::Reg(reg)) {
+                    let vw = self.var_width[var];
+                    if vw.is_value() && keep_bits > 0 && keep_bits < vw.bits() {
+                        let prev = self.read_variable(var, bb, log);
+                        partial_saves.push((var, prev, keep_bits));
+                    }
+                }
+            }
+        }
+
+        // First emit all post-call Read clobbers contiguously right after Op::Call
+        // so verify_ssa's barrier-only Read rule holds.
+        let mut sp_after_clobber = None;
         for var in 0..self.active.len() {
             let storage = self.active[var];
-            let clobber = match (storage, self.opts.call_effect) {
-                (Storage::Reg(_) | Storage::Flag(_), CallEffect::Conservative) => true,
-                (Storage::Flag(_), CallEffect::Abi(_)) => true,
-                (Storage::Reg(r), CallEffect::Abi(cc)) => !cc.callee_saved.contains(&r),
+            let clobber = match (storage, site) {
+                (Storage::Reg(_) | Storage::Flag(_), None) => true,
+                (Storage::Flag(_), Some(_)) => true,
+                (Storage::Reg(r), Some(eff)) => {
+                    if eff.probe == StackProbeKind::PreserveAll {
+                        false
+                    } else if eff.probe == StackProbeKind::SubEax {
+                        // When the probe size in eax is unavailable, clobber sp
+                        // inside the contiguous post-call Read cluster so verify_ssa holds.
+                        self.rf.sp == Some(r) && probe_arg_before.is_none()
+                    } else if self.rf.sp == Some(r) {
+                        // Handled below via exact sp adjustment when known.
+                        eff.sp_pop_after_call.is_none()
+                    } else {
+                        !eff.conv.callee_saved.contains(&r)
+                            && !eff.conv.callee_saved_low.iter().any(|&(cr, _)| cr == r)
+                    }
+                }
                 _ => false,
             };
             if clobber {
                 let w = self.var_width[var];
                 let fresh = self.push_body(bb, Op::Read(storage), w, orig);
                 self.write_variable(var, bb, fresh);
+                if self.sp_var == Some(var) {
+                    sp_after_clobber = Some(fresh);
+                }
             }
         }
+
+        // Apply partial-save upper-bit clobbers (low `keep_bits` preserved, upper
+        // bits explicitly marked Undef).
+        for (var, prev, keep_bits) in partial_saves {
+            let vw = self.var_width[var];
+            let (Some(lo_w), Some(hi_w)) =
+                (Width::new(keep_bits), Width::new(vw.bits() - keep_bits))
+            else {
+                continue;
+            };
+            let lo = self.push_body(bb, Op::Trunc(prev), lo_w, orig);
+            let hi = self.push_body(bb, Op::Undef, hi_w, orig);
+            let merged = self.push_body(bb, Op::Concat(hi, lo), vw, orig);
+            self.write_variable(var, bb, merged);
+        }
+
+        // Apply exact x86 return-address pop / callee cleanup / stack probe delta.
+        if let (Some(eff), Some(sp_var), Some(sp_in)) = (site, self.sp_var, sp_before) {
+            let sp_w = self.var_width[sp_var];
+            match eff.probe {
+                StackProbeKind::SubEax => {
+                    if let Some(mut amt) = probe_arg_before {
+                        let mut base = sp_in;
+                        if let Some(pop) = eff.sp_pop_after_call
+                            && pop != 0
+                        {
+                            let c = self.push_body(bb, Op::Const(pop as u64), sp_w, orig);
+                            base = self.push_body(bb, Op::Add(base, c), sp_w, orig);
+                        }
+                        let aw = self.ir.arena.inst(amt).map_or(sp_w, |i| i.width);
+                        if aw != sp_w && aw.is_value() && sp_w.is_value() {
+                            amt = if sp_w > aw {
+                                self.push_body(bb, Op::ZExt(amt), sp_w, orig)
+                            } else {
+                                self.push_body(bb, Op::Trunc(amt), sp_w, orig)
+                            };
+                        }
+                        let sp_out = self.push_body(bb, Op::Sub(base, amt), sp_w, orig);
+                        self.write_variable(sp_var, bb, sp_out);
+                        return Some(sp_out);
+                    }
+                    return sp_after_clobber;
+                }
+                StackProbeKind::PreserveAll | StackProbeKind::None => {
+                    if let Some(delta) = eff.sp_pop_after_call {
+                        if delta != 0 {
+                            let c = self.push_body(bb, Op::Const(delta as u64), sp_w, orig);
+                            let sp_out = self.push_body(bb, Op::Add(sp_in, c), sp_w, orig);
+                            self.write_variable(sp_var, bb, sp_out);
+                            return Some(sp_out);
+                        }
+                        return Some(sp_in);
+                    }
+                    return sp_after_clobber;
+                }
+            }
+        }
+        sp_after_clobber
     }
 
-    fn emit_exit_writes(&mut self, bb: usize, orig: Origin, log: &mut ExplainLog) {
+    fn emit_exit_writes(
+        &mut self,
+        bb: usize,
+        orig: Origin,
+        is_tail_call: bool,
+        log: &mut ExplainLog,
+    ) {
         for wi in 0..self.written_regs.len() {
             let var = self.written_regs[wi];
             let include = match self.opts.exit_live_out {
                 ExitLiveOut::ModifiedRegs => true,
                 ExitLiveOut::Abi(cc) => {
+                    let is_low_saved = matches!(
+                        self.active[var],
+                        Storage::Reg(r) if cc.callee_saved_low.iter().any(|&(cr, _)| cr == r)
+                    );
+                    let is_tail_arg = is_tail_call
+                        && (self.reg_in_slice(var, cc.int_args)
+                            || self.reg_in_slice(var, cc.fp_args));
                     self.reg_in_slice(var, cc.int_ret)
                         || self.reg_in_slice(var, cc.fp_ret)
                         || self.reg_in_slice(var, cc.callee_saved)
+                        || is_low_saved
+                        || is_tail_arg
                         || matches!(self.active[var], Storage::Reg(r) if self.rf.sp == Some(r))
                 }
             };
@@ -606,12 +841,20 @@ impl<'a> SsaBuilder<'a> {
     }
 
     fn process_phi_set(&mut self, subset: &[ValId], log: &mut ExplainLog) {
-        if subset.is_empty() {
-            return;
+        let mut worklist: Vec<Vec<ValId>> = Vec::new();
+        if !subset.is_empty() {
+            worklist.push(subset.to_vec());
         }
-        let sccs = self.tarjan_sccs(subset);
-        for scc in sccs {
-            self.process_scc(&scc, log);
+        while let Some(cur) = worklist.pop() {
+            if cur.is_empty() {
+                continue;
+            }
+            let sccs = self.tarjan_sccs(&cur);
+            for scc in sccs {
+                if let Some(inner) = self.process_scc(&scc, log) {
+                    worklist.push(inner);
+                }
+            }
         }
     }
 
@@ -701,9 +944,9 @@ impl<'a> SsaBuilder<'a> {
         out
     }
 
-    fn process_scc(&mut self, scc: &[ValId], log: &mut ExplainLog) {
+    fn process_scc(&mut self, scc: &[ValId], log: &mut ExplainLog) -> Option<Vec<ValId>> {
         if scc.is_empty() || scc.iter().all(|&p| self.dead[p.0 as usize]) {
-            return;
+            return None;
         }
         let scc_set: BTreeSet<ValId> = scc
             .iter()
@@ -711,7 +954,7 @@ impl<'a> SsaBuilder<'a> {
             .filter(|&p| !self.dead[p.0 as usize])
             .collect();
         if scc_set.is_empty() {
-            return;
+            return None;
         }
         let mut outer: BTreeSet<ValId> = BTreeSet::new();
         let mut inner: Vec<ValId> = Vec::new();
@@ -743,7 +986,7 @@ impl<'a> SsaBuilder<'a> {
             for &p in &scc_set {
                 let pw = self.ir.arena.inst(p).map(|i| i.width);
                 if pw != repl_w {
-                    return;
+                    return None;
                 }
             }
             for &p in &scc_set {
@@ -764,6 +1007,7 @@ impl<'a> SsaBuilder<'a> {
                     reason: "redundant phi cycle eliminated (Braun et al. §3.2)".into(),
                 });
             }
+            None
         } else if outer.is_empty() {
             let mut undef_by_width: BTreeMap<Width, ValId> = BTreeMap::new();
             for &p in &scc_set {
@@ -775,8 +1019,11 @@ impl<'a> SsaBuilder<'a> {
                 self.dead[p.0 as usize] = true;
                 self.stats.scc_phis_removed += 1;
             }
+            None
         } else if inner.len() < scc_set.len() && !inner.is_empty() {
-            self.process_phi_set(&inner, log);
+            Some(inner)
+        } else {
+            None
         }
     }
 }
@@ -789,8 +1036,30 @@ pub fn construct_ssa(
     opts: &SsaOptions<'_>,
     log: &mut ExplainLog,
 ) -> SsaStats {
+    construct_ssa_inner(ir, rf, opts, log, false).0
+}
+
+/// Same as [`construct_ssa`], also returning a compact [`SsaRegTrace`] mapping
+/// every basic block entry/exit and in-block update of `sp`/`fp` to its final
+/// SSA [`ValId`] (post-alias-rewrite and post-compaction).
+pub fn construct_ssa_with_trace(
+    ir: &mut IrFunction,
+    rf: &RegisterFile,
+    opts: &SsaOptions<'_>,
+    log: &mut ExplainLog,
+) -> (SsaStats, SsaRegTrace) {
+    construct_ssa_inner(ir, rf, opts, log, true)
+}
+
+fn construct_ssa_inner(
+    ir: &mut IrFunction,
+    rf: &RegisterFile,
+    opts: &SsaOptions<'_>,
+    log: &mut ExplainLog,
+    want_trace: bool,
+) -> (SsaStats, SsaRegTrace) {
     if ir.blocks.is_empty() || ir.is_ssa {
-        return SsaStats::default();
+        return (SsaStats::default(), SsaRegTrace::default());
     }
     let num_blocks = ir.blocks.len();
 
@@ -839,6 +1108,10 @@ pub fn construct_ssa(
         }
     }
 
+    let fp_written = rf
+        .fp
+        .is_some_and(|r| written_set.contains(&Storage::Reg(r)));
+
     let mut active: Vec<Storage> = active_set.into_iter().collect();
     active.sort_by_key(|&s| match s {
         Storage::Reg(r) => (0u8, rf.slot_of(r).unwrap_or(usize::MAX), r.0 as u32),
@@ -852,9 +1125,17 @@ pub fn construct_ssa(
     let mut other_to_var = BTreeMap::new();
     let mut var_width = Vec::with_capacity(var_count);
     let mut written_regs = Vec::new();
+    let mut sp_var = None;
+    let mut fp_var = None;
     for (i, &s) in active.iter().enumerate() {
         match s {
             Storage::Reg(r) => {
+                if rf.sp == Some(r) {
+                    sp_var = Some(i);
+                }
+                if rf.fp == Some(r) {
+                    fp_var = Some(i);
+                }
                 if let Some(slot) = rf.slot_of(r)
                     && slot < reg_to_var.len()
                 {
@@ -925,6 +1206,8 @@ pub fn construct_ssa(
         other_to_var,
         var_width,
         written_regs,
+        sp_var,
+        fp_var,
         has_barriers,
         current_def: DefTable::new(num_blocks, var_count),
         sealed,
@@ -942,8 +1225,23 @@ pub fn construct_ssa(
         stats: SsaStats::default(),
     };
 
+    let mut raw_entry_sp: Vec<Option<ValId>> = vec![None; num_blocks];
+    let mut raw_exit_sp: Vec<Option<ValId>> = vec![None; num_blocks];
+    let mut raw_entry_fp: Vec<Option<ValId>> = vec![None; num_blocks];
+    let mut raw_exit_fp: Vec<Option<ValId>> = vec![None; num_blocks];
+    let mut raw_sp_updates: Vec<(BlockId, Option<Va>, ValId)> = Vec::new();
+    let mut raw_fp_updates: Vec<(BlockId, Option<Va>, ValId)> = Vec::new();
+
     // Main Braun et al. construction pass over blocks in RPO order.
     for (bb, insts) in orig_insts.into_iter().enumerate() {
+        if want_trace {
+            if let Some(sv) = builder.sp_var {
+                raw_entry_sp[bb] = Some(builder.read_variable(sv, bb, log));
+            }
+            if fp_written && let Some(fv) = builder.fp_var {
+                raw_entry_fp[bb] = Some(builder.read_variable(fv, bb, log));
+            }
+        }
         for vid in insts {
             let (op, width, origin) = match builder.ir.arena.inst(vid).copied() {
                 Some(inst) => (
@@ -956,6 +1254,10 @@ pub fn construct_ssa(
                         .unwrap_or_else(|| builder.ssa_origin(bb)),
                 ),
                 None => continue,
+            };
+            let insn_va = match origin.insns {
+                VaSpan::One(v) => Some(v),
+                _ => None,
             };
             match op {
                 Op::Read(s) => {
@@ -989,6 +1291,14 @@ pub fn construct_ssa(
                             };
                         }
                         builder.write_variable(var, bb, rv);
+                        if want_trace {
+                            if builder.sp_var == Some(var) {
+                                raw_sp_updates.push((BlockId(bb as u32), insn_va, rv));
+                            }
+                            if builder.fp_var == Some(var) {
+                                raw_fp_updates.push((BlockId(bb as u32), insn_va, rv));
+                            }
+                        }
                         builder.ensure_meta(vid);
                         builder.dead[vid.0 as usize] = true;
                     } else {
@@ -1017,27 +1327,72 @@ pub fn construct_ssa(
                     builder.block_body[bb].push(vid);
                     let mut seen_d = BTreeSet::new();
                     for s in defs {
-                        if seen_d.insert(s)
+                        if matches!(s, Storage::Reg(_) | Storage::Flag(_))
+                            && seen_d.insert(s)
                             && let Some(var) = builder.var_of(s)
                         {
                             let w = builder.var_width[var];
                             let fresh = builder.push_body(bb, Op::Read(s), w, origin);
                             builder.write_variable(var, bb, fresh);
+                            if want_trace {
+                                if builder.sp_var == Some(var) {
+                                    raw_sp_updates.push((BlockId(bb as u32), insn_va, fresh));
+                                }
+                                if builder.fp_var == Some(var) {
+                                    raw_fp_updates.push((BlockId(bb as u32), insn_va, fresh));
+                                }
+                            }
                         }
                     }
                 }
-                Op::Call(_) => {
-                    builder.emit_call_writes(bb, origin, log);
+                Op::Call(cid) => {
+                    let site = builder.resolve_call_effect(cid, origin);
+                    let sp_before = builder.sp_var.map(|sv| builder.read_variable(sv, bb, log));
+                    let probe_arg_before =
+                        if site.is_some_and(|e| e.probe == StackProbeKind::SubEax) {
+                            // x86-32 `_alloca_probe` / `_chkstk` passes allocation size in eax (Reg(0)).
+                            builder
+                                .rf
+                                .regs
+                                .first()
+                                .and_then(|r| builder.var_of(Storage::Reg(r.reg)))
+                                .map(|var| builder.read_variable(var, bb, log))
+                        } else {
+                            None
+                        };
+                    builder.emit_call_writes(bb, origin, site, log);
                     builder.block_body[bb].push(vid);
-                    builder.emit_call_clobbers(bb, origin);
+                    let sp_after = builder.emit_call_clobbers(
+                        bb,
+                        origin,
+                        site,
+                        sp_before,
+                        probe_arg_before,
+                        log,
+                    );
+                    if want_trace && let Some(sp_v) = sp_after {
+                        raw_sp_updates.push((BlockId(bb as u32), insn_va, sp_v));
+                    }
                 }
-                Op::Ret | Op::Jump(JumpTarget::Va(_) | JumpTarget::Indirect(_)) => {
-                    builder.emit_exit_writes(bb, origin, log);
+                Op::Ret => {
+                    builder.emit_exit_writes(bb, origin, false, log);
+                    builder.block_body[bb].push(vid);
+                }
+                Op::Jump(JumpTarget::Va(_) | JumpTarget::Indirect(_)) => {
+                    builder.emit_exit_writes(bb, origin, true, log);
                     builder.block_body[bb].push(vid);
                 }
                 _ => {
                     builder.block_body[bb].push(vid);
                 }
+            }
+        }
+        if want_trace {
+            if let Some(sv) = builder.sp_var {
+                raw_exit_sp[bb] = Some(builder.read_variable(sv, bb, log));
+            }
+            if fp_written && let Some(fv) = builder.fp_var {
+                raw_exit_fp[bb] = Some(builder.read_variable(fv, bb, log));
             }
         }
         for &s in &succs[bb] {
@@ -1079,6 +1434,21 @@ pub fn construct_ssa(
             m.op = op;
         }
     }
+    // Resolve trace values through the alias table before dropping builder.
+    if want_trace {
+        for v in raw_entry_sp
+            .iter_mut()
+            .chain(raw_exit_sp.iter_mut())
+            .chain(raw_entry_fp.iter_mut())
+            .chain(raw_exit_fp.iter_mut())
+            .flatten()
+        {
+            *v = resolve_alias(&mut alias, *v);
+        }
+        for (_, _, v) in raw_sp_updates.iter_mut().chain(raw_fp_updates.iter_mut()) {
+            *v = resolve_alias(&mut alias, *v);
+        }
+    }
     builder.alias = alias;
 
     // Assemble final block instruction lists.
@@ -1096,17 +1466,82 @@ pub fn construct_ssa(
         builder.ir.blocks[bb].insts = out;
     }
 
+    let sp_touched = builder.sp_var.is_some();
     let mut stats = builder.stats;
     drop(builder);
 
     // Dead post-barrier Read, unused entry Param, dead Phi, and dead pure-op sweep.
-    sweep_dead_ssa_values(ir);
+    // When tracing, keep traced sp/fp values alive so compaction never erases them.
+    let mut trace_roots: Vec<ValId> = Vec::new();
+    if want_trace {
+        trace_roots.extend(
+            raw_entry_sp
+                .iter()
+                .chain(raw_exit_sp.iter())
+                .chain(raw_entry_fp.iter())
+                .chain(raw_exit_fp.iter())
+                .flatten()
+                .copied(),
+        );
+        trace_roots.extend(
+            raw_sp_updates
+                .iter()
+                .chain(raw_fp_updates.iter())
+                .map(|&(_, _, v)| v),
+        );
+    }
+    sweep_dead_ssa_values(ir, &trace_roots);
     ir.is_ssa = true;
 
+    let mut trace = if want_trace {
+        SsaRegTrace {
+            sp_touched,
+            block_entry_sp: raw_entry_sp,
+            block_exit_sp: raw_exit_sp,
+            block_entry_fp: raw_entry_fp,
+            block_exit_fp: raw_exit_fp,
+            sp_updates: raw_sp_updates,
+            fp_updates: raw_fp_updates,
+        }
+    } else {
+        SsaRegTrace::default()
+    };
+
     if opts.compact_arena {
-        stats.arena_compacted = ir.compact();
+        let (removed, map) = ir.compact_with_map();
+        stats.arena_compacted = removed;
+        if want_trace {
+            let remap = |v: ValId| -> Option<ValId> {
+                map.get(v.0 as usize).copied().filter(|&m| m.0 != u32::MAX)
+            };
+            for slot in trace
+                .block_entry_sp
+                .iter_mut()
+                .chain(trace.block_exit_sp.iter_mut())
+                .chain(trace.block_entry_fp.iter_mut())
+                .chain(trace.block_exit_fp.iter_mut())
+            {
+                *slot = slot.and_then(remap);
+            }
+            trace.sp_updates.retain_mut(|(_, _, v)| {
+                if let Some(nv) = remap(*v) {
+                    *v = nv;
+                    true
+                } else {
+                    false
+                }
+            });
+            trace.fp_updates.retain_mut(|(_, _, v)| {
+                if let Some(nv) = remap(*v) {
+                    *v = nv;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
     }
-    stats
+    (stats, trace)
 }
 
 fn resolve_alias(alias: &mut [ValId], mut cur: ValId) -> ValId {
@@ -1125,10 +1560,28 @@ fn resolve_alias(alias: &mut [ValId], mut cur: ValId) -> ValId {
     root
 }
 
-fn sweep_dead_ssa_values(ir: &mut IrFunction) {
+/// Sweeps dead pure operations, unused post-barrier `Read`s, unused `Param`s,
+/// and dead `Phi`s from an SSA [`IrFunction`], optionally compacting its arena.
+pub fn prune_dead_ssa(ir: &mut IrFunction, compact: bool) -> usize {
+    if !ir.is_ssa || ir.blocks.is_empty() {
+        return 0;
+    }
+    sweep_dead_ssa_values(ir, &[]);
+    if compact { ir.compact() } else { 0 }
+}
+
+fn sweep_dead_ssa_values(ir: &mut IrFunction, extra_roots: &[ValId]) {
     let arena_len = ir.arena.len();
     let mut live = vec![false; arena_len];
     let mut worklist = Vec::new();
+
+    for &vid in extra_roots {
+        let idx = vid.0 as usize;
+        if idx < arena_len && !live[idx] {
+            live[idx] = true;
+            worklist.push(vid);
+        }
+    }
 
     for block in &ir.blocks {
         for &vid in &block.insts {

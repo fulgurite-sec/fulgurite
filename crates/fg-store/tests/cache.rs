@@ -6,8 +6,8 @@
 
 use fg_core::{Evidence, Span, Va};
 use fg_facts::{
-    Claim, Confidence, EvidenceKind, Fact, FactId, FactStore, Provenance, Slot, Status, Support,
-    Verdict,
+    CfaStatus, Claim, Confidence, EvidenceKind, Fact, FactId, FactStore, Provenance, Slot,
+    StackSlotKind, Status, Support, Verdict,
 };
 use fg_store::{Cache, CacheError};
 
@@ -98,6 +98,33 @@ fn sample() -> (FactStore, [FactId; 3]) {
             },
             Status::Rejected,
         ),
+        (
+            Claim::CallingConv {
+                func: Va(0x1000),
+                conv: "sysv-amd64".into(),
+            },
+            Status::Inferred,
+        ),
+        (
+            Claim::StackFrame {
+                func: Va(0x1000),
+                frame_size: 48,
+                uses_fp: true,
+                balanced: true,
+                cfa: CfaStatus::Verified,
+            },
+            Status::Inferred,
+        ),
+        (
+            Claim::StackSlot {
+                func: Va(0x1000),
+                offset: -16,
+                size: 8,
+                role: StackSlotKind::Local,
+                escaped: false,
+            },
+            Status::Inferred,
+        ),
     ] {
         let c = if matches!(status, Status::User | Status::Rejected | Status::Observed) {
             1.0
@@ -178,6 +205,29 @@ fn survives_reopening_and_clears_other_schema_versions() {
         .unwrap();
     drop(c);
     assert!(Cache::open(&path).unwrap().load("bin").unwrap().is_none());
+
+    // A schema v1 cache is cleanly cleared and upgraded to v2 on open.
+    let v1_path = dir.join("legacy_v1.sqlite");
+    let _ = std::fs::remove_file(&v1_path);
+    {
+        let c = Cache::open(&v1_path).unwrap();
+        c.connection()
+            .execute(
+                "INSERT INTO binaries (binary, seq) VALUES ('oldbin', 1)",
+                [],
+            )
+            .unwrap();
+        c.connection()
+            .pragma_update(None, "user_version", 1)
+            .unwrap();
+    }
+    let upgraded = Cache::open(&v1_path).unwrap();
+    let ver: i64 = upgraded
+        .connection()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(ver, fg_store::SCHEMA_VERSION);
+    assert!(upgraded.load("oldbin").unwrap().is_none());
 }
 
 /// Damages one stored value and expects the load to be refused.
