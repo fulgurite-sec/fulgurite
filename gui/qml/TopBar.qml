@@ -10,7 +10,9 @@ Rectangle {
     id: bar
     required property ThemeBridge theme
     required property AppController controller
+    property string activeView: "workbench"
 
+    signal viewSelected(string viewId)
     signal openBinaryClicked()
     signal commandPaletteClicked()
     signal themeStoreClicked()
@@ -158,7 +160,7 @@ Rectangle {
             }
         }
 
-        // View tabs (Workbench active; CFG Graph & Overview reserved for Steps 5-6)
+        // View tabs (Workbench & CFG Graph active; Overview reserved for Step 6)
         Rectangle {
             height: 26
             implicitWidth: tabRow.implicitWidth + 6
@@ -176,8 +178,10 @@ Rectangle {
                     height: 20
                     implicitWidth: wbTxt.implicitWidth + 14
                     radius: 3
-                    color: theme.bgSelection
-                    border.color: theme.accent
+                    color: bar.activeView === "workbench"
+                           ? theme.bgSelection
+                           : (wbMa.containsMouse ? theme.bgHover : "transparent")
+                    border.color: bar.activeView === "workbench" ? theme.accent : "transparent"
                     border.width: 1
                     Text {
                         id: wbTxt
@@ -185,23 +189,41 @@ Rectangle {
                         text: "Workbench"
                         font.family: Theme.fontUi
                         font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                        color: theme.textPrimary
+                        font.weight: bar.activeView === "workbench" ? Font.DemiBold : Font.Normal
+                        color: bar.activeView === "workbench" ? theme.textPrimary : theme.textSecondary
+                    }
+                    MouseArea {
+                        id: wbMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: bar.viewSelected("workbench")
                     }
                 }
-                Text {
-                    text: "CFG Graph"
-                    font.family: Theme.fontUi
-                    font.pixelSize: 11
-                    color: theme.textMuted
-                    leftPadding: 8
-                    rightPadding: 8
-                    ToolTip.visible: cfgMa.containsMouse
-                    ToolTip.text: "Interactive GPU CFG Graph lands in Step 5"
+                Rectangle {
+                    height: 20
+                    implicitWidth: cfgTxt.implicitWidth + 14
+                    radius: 3
+                    color: bar.activeView === "graph"
+                           ? theme.bgSelection
+                           : (cfgMa.containsMouse ? theme.bgHover : "transparent")
+                    border.color: bar.activeView === "graph" ? theme.accent : "transparent"
+                    border.width: 1
+                    Text {
+                        id: cfgTxt
+                        anchors.centerIn: parent
+                        text: "CFG Graph"
+                        font.family: Theme.fontUi
+                        font.pixelSize: 11
+                        font.weight: bar.activeView === "graph" ? Font.DemiBold : Font.Normal
+                        color: bar.activeView === "graph" ? theme.textPrimary : theme.textSecondary
+                    }
                     MouseArea {
                         id: cfgMa
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: bar.viewSelected("graph")
                     }
                 }
                 Text {

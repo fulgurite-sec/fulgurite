@@ -74,6 +74,13 @@ pub mod qobject {
         #[qproperty(QString, stack_summary_text)]
         #[qproperty(QString, stack_cfa_status)]
         #[qproperty(bool, stack_balanced)]
+        // --- CFG Graph ---
+        #[qproperty(bool, graph_active)]
+        #[qproperty(bool, graph_busy)]
+        #[qproperty(QString, graph_content_mode)]
+        #[qproperty(QString, graph_layout_mode)]
+        #[qproperty(i32, graph_hops)]
+        #[qproperty(QString, graph_status_banner)]
         // --- Anonymous Diagnostics Prompt ---
         #[qproperty(bool, show_diagnostics_prompt)]
         #[qproperty(bool, diagnostics_opt_in)]
@@ -106,6 +113,9 @@ pub mod qobject {
 
         #[qsignal]
         fn console_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
+        fn graph_updated(self: Pin<&mut AppController>);
 
         #[qsignal]
         fn cursor_synced(self: Pin<&mut AppController>, va_hex: QString);
@@ -201,6 +211,34 @@ pub mod qobject {
         #[qinvokable]
         fn save_project(self: Pin<&mut AppController>);
 
+        /// Marks the CFG Graph view active/inactive (lazy-loads layout when activated).
+        #[qinvokable]
+        fn activate_graph_view(self: Pin<&mut AppController>, active: bool);
+
+        /// Switches CFG block content between `"asm"` and `"mir"`.
+        #[qinvokable]
+        fn set_graph_content(self: Pin<&mut AppController>, mode: QString);
+
+        /// Switches CFG layout mode (`"auto"`, `"neighborhood"`, `"fast"`, or `"full"`).
+        #[qinvokable]
+        fn set_graph_mode(self: Pin<&mut AppController>, mode: QString);
+
+        /// Sets the BFS hop radius (`1..=4`) for Neighborhood graph mode.
+        #[qinvokable]
+        fn set_graph_hop_radius(self: Pin<&mut AppController>, hops: i32);
+
+        /// Re-centers Neighborhood graph mode around `va_hex`.
+        #[qinvokable]
+        fn recenter_graph_neighborhood(self: Pin<&mut AppController>, va_hex: QString);
+
+        /// Resets CFG layout mode to Auto and re-runs layout for the current function.
+        #[qinvokable]
+        fn reset_graph_layout(self: Pin<&mut AppController>);
+
+        /// Cancels any in-flight CFG graph layout immediately via `AtomicBool`.
+        #[qinvokable]
+        fn cancel_graph_layout(self: Pin<&mut AppController>);
+
         /// User chose "Yes, Share Anonymous Stats" in the startup diagnostics prompt.
         #[qinvokable]
         fn accept_diagnostics(self: Pin<&mut AppController>);
@@ -226,8 +264,9 @@ use crate::diagnostics::GuiConfig;
 use crate::hub::{HexSelection, format_bytes, hub, push_console};
 use crate::theme_bridge::strip_file_url;
 use crate::worker::{
-    AnalysisWorker, CursorInspectInfo, EditStateInfo, FunctionLoadedInfo, GuiIrConfig, NetCmd,
-    NetEvent, NetWorker, StackFrameInfo, WorkerCmd, WorkerEvent,
+    AnalysisWorker, CursorInspectInfo, EditStateInfo, FunctionLoadedInfo, GraphContentMode,
+    GraphEvent, GraphModeRequest, GraphWorker, GuiIrConfig, NetCmd, NetEvent, NetWorker,
+    StackFrameInfo, WorkerCmd, WorkerEvent,
 };
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -303,6 +342,13 @@ pub struct AppControllerRust {
     stack_cfa_status: QString,
     stack_balanced: bool,
 
+    graph_active: bool,
+    graph_busy: bool,
+    graph_content_mode: QString,
+    graph_layout_mode: QString,
+    graph_hops: i32,
+    graph_status_banner: QString,
+
     show_diagnostics_prompt: bool,
     diagnostics_opt_in: bool,
     diagnostics_suppressed: bool,
@@ -311,9 +357,13 @@ pub struct AppControllerRust {
     diagnostics_status: QString,
 
     worker: Option<AnalysisWorker>,
+    graph_worker: Option<GraphWorker>,
     net: Option<NetWorker>,
     selected_function_va: u64,
     cursor_va: u64,
+    graph_neighborhood_center: u64,
+    graph_loaded_entry: u64,
+    graph_dirty: bool,
     back_stack: Vec<NavEntry>,
     forward_stack: Vec<NavEntry>,
     smoke_test: bool,
@@ -391,6 +441,13 @@ impl Default for AppControllerRust {
             stack_cfa_status: QString::from("—"),
             stack_balanced: true,
 
+            graph_active: false,
+            graph_busy: false,
+            graph_content_mode: QString::from("asm"),
+            graph_layout_mode: QString::from("auto"),
+            graph_hops: 2,
+            graph_status_banner: QString::from(""),
+
             show_diagnostics_prompt: !smoke_test && !cfg.diagnostics_prompt_suppressed,
             diagnostics_opt_in: cfg.diagnostics_opt_in,
             diagnostics_suppressed: cfg.diagnostics_prompt_suppressed,
@@ -403,9 +460,13 @@ impl Default for AppControllerRust {
             }),
 
             worker: None,
+            graph_worker: None,
             net: None,
             selected_function_va: 0,
             cursor_va: 0,
+            graph_neighborhood_center: 0,
+            graph_loaded_entry: 0,
+            graph_dirty: true,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
             smoke_test,
@@ -419,6 +480,12 @@ impl cxx_qt::Initialize for qobject::AppController {
         let worker = AnalysisWorker::spawn(move |event| {
             let _ = qt_thread.queue(move |mut obj| {
                 obj.as_mut().handle_worker_event(event);
+            });
+        });
+        let qt_thread_graph = self.qt_thread();
+        let graph_worker = GraphWorker::spawn(worker.shared_session(), move |event| {
+            let _ = qt_thread_graph.queue(move |mut obj| {
+                obj.as_mut().handle_graph_event(event);
             });
         });
         let qt_thread_net = self.qt_thread();
@@ -436,6 +503,7 @@ impl cxx_qt::Initialize for qobject::AppController {
         {
             let mut r = self.as_mut().rust_mut();
             r.worker = Some(worker);
+            r.graph_worker = Some(graph_worker);
             r.net = Some(net);
         }
 
@@ -626,6 +694,143 @@ impl qobject::AppController {
         self.as_mut().apply_stack_info(info.stack);
         self.as_mut().apply_cursor_inspect(info.inspect);
         self.as_mut().cursor_synced(QString::from(cur_hex.as_str()));
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.graph_neighborhood_center = 0;
+            r.graph_dirty = true;
+        }
+        self.as_mut().request_graph_if_active(true);
+    }
+
+    fn handle_graph_event(mut self: Pin<&mut Self>, event: GraphEvent) {
+        let latest_gen = self
+            .rust()
+            .graph_worker
+            .as_ref()
+            .map_or(0, GraphWorker::current_generation);
+
+        match event {
+            GraphEvent::Ready {
+                generation,
+                snapshot,
+            } => {
+                if generation != latest_gen {
+                    return;
+                }
+                let entry = snapshot.function_entry;
+                if let Ok(mut guard) = hub().graph_snapshot.lock() {
+                    *guard = Some(*snapshot);
+                }
+                {
+                    let mut r = self.as_mut().rust_mut();
+                    r.graph_loaded_entry = entry;
+                    r.graph_dirty = false;
+                }
+                self.as_mut().set_graph_busy(false);
+                self.as_mut().set_graph_status_banner(QString::from(""));
+                self.as_mut().graph_updated();
+                if self.rust().smoke_test {
+                    let qt_quit = self.qt_thread();
+                    let _ = qt_quit.queue(|mut obj| {
+                        obj.as_mut().smoke_test_finished();
+                    });
+                }
+            }
+            GraphEvent::Cancelled { generation } => {
+                if generation != latest_gen {
+                    return;
+                }
+                self.as_mut().set_graph_busy(false);
+                self.as_mut()
+                    .set_graph_status_banner(QString::from("CFG layout cancelled"));
+            }
+            GraphEvent::Error {
+                generation,
+                message,
+            } => {
+                if generation != latest_gen {
+                    return;
+                }
+                self.as_mut().set_graph_busy(false);
+                self.as_mut()
+                    .set_graph_status_banner(QString::from(message.as_str()));
+                push_console("warn", message);
+                self.as_mut().console_updated();
+                if self.rust().smoke_test {
+                    let qt_quit = self.qt_thread();
+                    let _ = qt_quit.queue(|mut obj| {
+                        obj.as_mut().smoke_test_finished();
+                    });
+                }
+            }
+        }
+    }
+
+    fn request_graph_if_active(mut self: Pin<&mut Self>, force: bool) {
+        if !*self.graph_active() {
+            self.as_mut().rust_mut().graph_dirty = true;
+            return;
+        }
+        let entry = self.rust().selected_function_va;
+        if entry == 0 {
+            if let Ok(mut guard) = hub().graph_snapshot.lock() {
+                *guard = None;
+            }
+            self.as_mut().set_graph_busy(false);
+            self.as_mut().graph_updated();
+            return;
+        }
+        if !force && !self.rust().graph_dirty && self.rust().graph_loaded_entry == entry {
+            return;
+        }
+
+        let cursor_va = self.rust().cursor_va;
+        let center = if self.rust().graph_neighborhood_center != 0 {
+            self.rust().graph_neighborhood_center
+        } else if cursor_va != 0 {
+            cursor_va
+        } else {
+            entry
+        };
+        let hops = (*self.graph_hops()).clamp(1, 4) as usize;
+        let mode_str = self.graph_layout_mode().to_string();
+        let mode = match mode_str.as_str() {
+            "neighborhood" => GraphModeRequest::Neighborhood {
+                center,
+                max_hops: hops,
+            },
+            "fast" => GraphModeRequest::Fast,
+            "full" => GraphModeRequest::Full,
+            _ => GraphModeRequest::Auto,
+        };
+        let content = if self.graph_content_mode().to_string() == "mir" {
+            GraphContentMode::Mir
+        } else {
+            GraphContentMode::Asm
+        };
+        let syntax = self.current_syntax();
+        let ir_fold = *self.ir_fold();
+        let show_origins = *self.ir_origins();
+        let banner = match mode {
+            GraphModeRequest::Full => "Computing Full Sugiyama layout...",
+            GraphModeRequest::Fast => "Computing Fast CFG layout...",
+            GraphModeRequest::Neighborhood { .. } => "Computing Neighborhood subgraph...",
+            GraphModeRequest::Auto => "Computing CFG layout...",
+        };
+
+        self.as_mut().set_graph_busy(true);
+        self.as_mut().set_graph_status_banner(QString::from(banner));
+        if let Some(ref gw) = self.rust().graph_worker {
+            gw.request(
+                entry,
+                cursor_va,
+                mode,
+                content,
+                syntax,
+                ir_fold,
+                show_origins,
+            );
+        }
     }
 
     fn apply_edit_state(mut self: Pin<&mut Self>, st: EditStateInfo) {
@@ -723,7 +928,11 @@ impl qobject::AppController {
                 }
                 self.as_mut().apply_function_loaded(info);
                 if self.rust().smoke_test {
-                    self.as_mut().smoke_test_finished();
+                    if self.rust().selected_function_va != 0 {
+                        self.as_mut().activate_graph_view(true);
+                    } else {
+                        self.as_mut().smoke_test_finished();
+                    }
                 }
             }
             WorkerEvent::CursorInspected(info) => {
@@ -767,6 +976,11 @@ impl qobject::AppController {
                     *guard = cursor_va;
                 }
                 self.as_mut().disasm_updated();
+                if self.graph_content_mode().to_string() == "asm" {
+                    self.as_mut().request_graph_if_active(true);
+                } else {
+                    self.as_mut().rust_mut().graph_dirty = true;
+                }
             }
             WorkerEvent::IrOnlyLoaded {
                 generation,
@@ -787,6 +1001,11 @@ impl qobject::AppController {
                     .set_conv_badge(QString::from(conv_badge.as_str()));
                 self.as_mut().ir_updated();
                 self.as_mut().apply_stack_info(stack);
+                if self.graph_content_mode().to_string() == "mir" {
+                    self.as_mut().request_graph_if_active(true);
+                } else {
+                    self.as_mut().rust_mut().graph_dirty = true;
+                }
             }
             WorkerEvent::EditApplied {
                 generation,
@@ -868,12 +1087,24 @@ impl qobject::AppController {
         let ir_cfg = self.current_ir_cfg();
         let xref_scope_cursor = self.is_xref_scope_cursor();
         {
+            if let Some(ref gw) = self.rust().graph_worker {
+                gw.cancel_active();
+            }
+            if let Ok(mut guard) = hub().graph_snapshot.lock() {
+                *guard = None;
+            }
             let mut r = self.as_mut().rust_mut();
             r.back_stack.clear();
             r.forward_stack.clear();
             r.selected_function_va = 0;
             r.cursor_va = 0;
+            r.graph_neighborhood_center = 0;
+            r.graph_loaded_entry = 0;
+            r.graph_dirty = true;
         }
+        self.as_mut().set_graph_busy(false);
+        self.as_mut().set_graph_status_banner(QString::from(""));
+        self.as_mut().graph_updated();
         self.as_mut().sync_nav_flags();
         self.as_mut().set_is_analyzing(true);
         self.as_mut()
@@ -1151,6 +1382,9 @@ impl qobject::AppController {
             *guard = next;
         }
         self.as_mut().ir_updated();
+        if self.graph_content_mode().to_string() == "mir" {
+            self.as_mut().request_graph_if_active(true);
+        }
     }
 
     fn reload_current_ir(self: Pin<&mut Self>) {
@@ -1353,6 +1587,83 @@ impl qobject::AppController {
             let generation = worker.next_generation();
             worker.send(WorkerCmd::SaveProject { generation });
         }
+    }
+
+    pub fn activate_graph_view(mut self: Pin<&mut Self>, active: bool) {
+        if *self.graph_active() == active {
+            return;
+        }
+        self.as_mut().set_graph_active(active);
+        if active {
+            self.as_mut().request_graph_if_active(false);
+        }
+    }
+
+    pub fn set_graph_content(mut self: Pin<&mut Self>, mode: QString) {
+        let next = if mode.to_string() == "mir" {
+            "mir"
+        } else {
+            "asm"
+        };
+        if self.graph_content_mode().to_string() == next {
+            return;
+        }
+        self.as_mut().set_graph_content_mode(QString::from(next));
+        self.as_mut().request_graph_if_active(true);
+    }
+
+    pub fn set_graph_mode(mut self: Pin<&mut Self>, mode: QString) {
+        let m = mode.to_string();
+        let next = match m.as_str() {
+            "neighborhood" => "neighborhood",
+            "fast" => "fast",
+            "full" => "full",
+            _ => "auto",
+        };
+        self.as_mut().set_graph_layout_mode(QString::from(next));
+        if next == "neighborhood" && self.rust().graph_neighborhood_center == 0 {
+            let c = self.rust().cursor_va;
+            self.as_mut().rust_mut().graph_neighborhood_center = c;
+        }
+        self.as_mut().request_graph_if_active(true);
+    }
+
+    pub fn set_graph_hop_radius(mut self: Pin<&mut Self>, hops: i32) {
+        let clamped = hops.clamp(1, 4);
+        if *self.graph_hops() == clamped && self.graph_layout_mode().to_string() == "neighborhood" {
+            return;
+        }
+        self.as_mut().set_graph_hops(clamped);
+        self.as_mut()
+            .set_graph_layout_mode(QString::from("neighborhood"));
+        self.as_mut().request_graph_if_active(true);
+    }
+
+    pub fn recenter_graph_neighborhood(mut self: Pin<&mut Self>, va_hex: QString) {
+        let va = parse_hex_va(&va_hex.to_string());
+        if va == 0 {
+            return;
+        }
+        self.as_mut().rust_mut().graph_neighborhood_center = va;
+        self.as_mut()
+            .set_graph_layout_mode(QString::from("neighborhood"));
+        self.as_mut().request_graph_if_active(true);
+    }
+
+    pub fn reset_graph_layout(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().graph_neighborhood_center = 0;
+        self.as_mut().set_graph_layout_mode(QString::from("auto"));
+        self.as_mut().set_graph_hops(2);
+        self.as_mut().request_graph_if_active(true);
+    }
+
+    pub fn cancel_graph_layout(mut self: Pin<&mut Self>) {
+        if let Some(ref gw) = self.rust().graph_worker {
+            gw.cancel_active();
+        }
+        self.as_mut().set_graph_busy(false);
+        self.as_mut()
+            .set_graph_status_banner(QString::from("CFG layout cancelled"));
     }
 
     pub fn accept_diagnostics(mut self: Pin<&mut Self>) {

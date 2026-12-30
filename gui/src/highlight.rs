@@ -8,6 +8,7 @@ use fg_service::disasm::Line;
 use fg_service::hex::HexByteState;
 use fg_service::ir::{Flow, IrFunctionReport, TokenKind};
 use fg_theme::ThemePalette;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 /// Structured disassembly listing row cached in `DisasmListModel`.
@@ -679,6 +680,285 @@ fn is_ssa_or_slot(word: &str) -> bool {
     )
 }
 
+/// Renders one CFG basic-block assembly line as Qt `Text.StyledText` (`<font color="...">`,
+/// `<b>`, `<i>`, `&nbsp;`) so `Text.FixedHeight` line spacing is deterministic.
+#[must_use]
+pub fn render_graph_asm_line_styled(
+    va: u64,
+    tokens: &[(TokenKind, String)],
+    flow: Option<Flow>,
+    plain_text: &str,
+    comment: Option<&str>,
+    palette: &ThemePalette,
+) -> String {
+    let addr_color = palette.syntax_addr.to_hex_rgb();
+    let mut out = String::with_capacity(plain_text.len() * 3 + 48);
+    let _ = write!(
+        out,
+        "<font color=\"{addr_color}\">{va:x}</font>&nbsp;&nbsp;"
+    );
+
+    if tokens.is_empty() {
+        let color = if plain_text.starts_with("<bad:") {
+            palette.conf_low.to_hex_rgb()
+        } else {
+            palette.text_primary.to_hex_rgb()
+        };
+        let _ = write!(
+            out,
+            "<font color=\"{color}\">{}</font>",
+            escape_html(plain_text)
+        );
+    } else {
+        let mnem_color = match flow {
+            Some(
+                Flow::Call { .. }
+                | Flow::IndirectCall
+                | Flow::Jump { .. }
+                | Flow::Branch { .. }
+                | Flow::IndirectJump,
+            ) => palette.syntax_flow.to_hex_rgb(),
+            Some(Flow::Return | Flow::Trap | Flow::Interrupt) => palette.syntax_ret.to_hex_rgb(),
+            _ => palette.syntax_mnem.to_hex_rgb(),
+        };
+        let reg_color = palette.syntax_reg.to_hex_rgb();
+        let imm_color = palette.syntax_imm.to_hex_rgb();
+        let sym_color = palette.syntax_sym.to_hex_rgb();
+        let mem_color = palette.syntax_mem.to_hex_rgb();
+        let comment_color = palette.syntax_comment.to_hex_rgb();
+
+        for (kind, text) in tokens {
+            match kind {
+                TokenKind::Space => {
+                    for ch in text.chars() {
+                        if ch == ' ' {
+                            out.push_str("&nbsp;");
+                        } else {
+                            out.push(ch);
+                        }
+                    }
+                }
+                TokenKind::Prefix | TokenKind::Mnemonic => {
+                    let _ = write!(
+                        out,
+                        "<b><font color=\"{mnem_color}\">{}</font></b>",
+                        escape_html(text)
+                    );
+                }
+                TokenKind::Register => {
+                    let _ = write!(
+                        out,
+                        "<font color=\"{reg_color}\">{}</font>",
+                        escape_html(text)
+                    );
+                }
+                TokenKind::Number | TokenKind::Address => {
+                    let _ = write!(
+                        out,
+                        "<font color=\"{imm_color}\">{}</font>",
+                        escape_html(text)
+                    );
+                }
+                TokenKind::Symbol => {
+                    let _ = write!(
+                        out,
+                        "<font color=\"{sym_color}\">{}</font>",
+                        escape_html(text)
+                    );
+                }
+                TokenKind::Comment => {
+                    let _ = write!(
+                        out,
+                        "<i><font color=\"{comment_color}\">{}</font></i>",
+                        escape_html(text)
+                    );
+                }
+                _ => {
+                    let _ = write!(
+                        out,
+                        "<font color=\"{mem_color}\">{}</font>",
+                        escape_html(text)
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(cmt) = comment
+        && !cmt.trim().is_empty()
+    {
+        let comment_color = palette.syntax_comment.to_hex_rgb();
+        let _ = write!(
+            out,
+            "&nbsp;&nbsp;<i><font color=\"{comment_color}\">; {}</font></i>",
+            escape_html(cmt.trim())
+        );
+    }
+
+    out
+}
+
+/// Renders one CFG basic-block MIR/LIR line as Qt `Text.StyledText`.
+#[must_use]
+pub fn render_graph_ir_line_styled(
+    row: &IrRowData,
+    palette: &ThemePalette,
+    show_origins: bool,
+) -> String {
+    let op_color = palette.syntax_ir_op.to_hex_rgb();
+    let flow_color = palette.syntax_flow.to_hex_rgb();
+    let ret_color = palette.syntax_ret.to_hex_rgb();
+    let type_color = palette.syntax_ir_type.to_hex_rgb();
+    let reg_color = palette.syntax_reg.to_hex_rgb();
+    let imm_color = palette.syntax_imm.to_hex_rgb();
+    let sym_color = palette.syntax_sym.to_hex_rgb();
+    let text_color = palette.text_primary.to_hex_rgb();
+    let mem_color = palette.syntax_mem.to_hex_rgb();
+
+    let code = row.code_text.as_str();
+    let mut out = String::with_capacity(code.len() * 3 + 32);
+    let bytes = code.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let ch = code[i..].chars().next().unwrap_or(' ');
+        if ch == '<'
+            && let Some(end_rel) = code[i..].find('>')
+        {
+            let sym = &code[i..=i + end_rel];
+            let _ = write!(
+                out,
+                "<font color=\"{sym_color}\">{}</font>",
+                escape_html(sym)
+            );
+            i += end_rel + 1;
+            continue;
+        }
+        if ch == '.' && i + 1 < bytes.len() {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            let suffix = &code[start..i];
+            let _ = write!(
+                out,
+                "<font color=\"{type_color}\">{}</font>",
+                escape_html(suffix)
+            );
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &code[start..i];
+            let color = classify_ir_word(
+                word,
+                &op_color,
+                &flow_color,
+                &ret_color,
+                &reg_color,
+                &text_color,
+            );
+            let _ = write!(out, "<font color=\"{color}\">{}</font>", escape_html(word));
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            let start = i;
+            if code[i..].starts_with("0x") || code[i..].starts_with("0X") {
+                i += 2;
+                while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
+                    i += 1;
+                }
+            } else {
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            let num = &code[start..i];
+            let _ = write!(
+                out,
+                "<font color=\"{imm_color}\">{}</font>",
+                escape_html(num)
+            );
+            continue;
+        }
+        if ch == ' ' {
+            out.push_str("&nbsp;");
+        } else {
+            let _ = write!(
+                out,
+                "<font color=\"{mem_color}\">{}</font>",
+                escape_html(&ch.to_string())
+            );
+        }
+        i += ch.len_utf8();
+    }
+
+    if show_origins && !row.origin_badge.is_empty() {
+        let comment_color = palette.syntax_comment.to_hex_rgb();
+        let _ = write!(
+            out,
+            "&nbsp;&nbsp;<i><font color=\"{comment_color}\">{}</font></i>",
+            escape_html(&row.origin_badge)
+        );
+    }
+
+    out
+}
+
+/// Groups parsed `IrRowData` instructions by CFG basic-block start VA.
+///
+/// `block_ranges` should be sorted `(start_va, end_va)` pairs from the function's
+/// CFG. Uses `"block"` header addresses (`bbN @0x...`) first, falling back to
+/// matching instruction `origin_vas` / `primary_va` against `[start, end)`.
+#[must_use]
+pub fn group_ir_rows_by_block(
+    ir_rows: &[IrRowData],
+    block_ranges: &[(u64, u64)],
+) -> BTreeMap<u64, Vec<IrRowData>> {
+    let mut grouped: BTreeMap<u64, Vec<IrRowData>> = BTreeMap::new();
+    let mut current_block: Option<u64> = None;
+
+    let find_block_for_va = |va: u64| -> Option<u64> {
+        block_ranges
+            .iter()
+            .find(|&&(start, end)| va >= start && va < end)
+            .map(|&(start, _)| start)
+            .or_else(|| {
+                block_ranges
+                    .iter()
+                    .find(|&&(start, _)| start == va)
+                    .map(|&(start, _)| start)
+            })
+    };
+
+    for row in ir_rows {
+        match row.row_kind {
+            "block" => {
+                current_block = row.primary_va.and_then(find_block_for_va);
+            }
+            "inst" => {
+                let target = current_block.or_else(|| {
+                    row.origin_vas
+                        .iter()
+                        .copied()
+                        .find_map(find_block_for_va)
+                        .or_else(|| row.primary_va.and_then(find_block_for_va))
+                });
+                if let Some(blk_va) = target {
+                    grouped.entry(blk_va).or_default().push(row.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    grouped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -762,5 +1042,68 @@ mod tests {
         assert!(asc_html.contains("background-color:"));
         assert!(asc_html.contains(">A<"));
         assert!(asc_html.contains(">B<"));
+    }
+
+    #[test]
+    fn graph_styled_text_uses_font_tags_and_groups_ir_blocks() {
+        let pal = default_theme().palette;
+        let asm = render_graph_asm_line_styled(
+            0x402140,
+            &[
+                (TokenKind::Mnemonic, "call".into()),
+                (TokenKind::Space, " ".into()),
+                (TokenKind::Symbol, "<foo&bar>".into()),
+            ],
+            Some(Flow::Call {
+                target: fg_service::core::Va(0x402200),
+            }),
+            "call <foo&bar>",
+            Some("check <ok>"),
+            &pal,
+        );
+        assert!(asm.contains("<font color="));
+        assert!(!asm.contains("style="));
+        assert!(asm.contains("&lt;foo&amp;bar&gt;"));
+        assert!(asm.contains("; check &lt;ok&gt;"));
+
+        let ir_rows = vec![
+            IrRowData {
+                row_kind: "block",
+                code_text: "bb0 @0x402140:".into(),
+                origin_vas: vec![0x402140],
+                primary_va: Some(0x402140),
+                origin_badge: String::new(),
+            },
+            IrRowData {
+                row_kind: "inst",
+                code_text: "v1 = add.i64(v0, 0x8)".into(),
+                origin_vas: vec![0x402144],
+                primary_va: Some(0x402144),
+                origin_badge: "[mir.sccp]".into(),
+            },
+            IrRowData {
+                row_kind: "block",
+                code_text: "bb1 @0x402160:".into(),
+                origin_vas: vec![0x402160],
+                primary_va: Some(0x402160),
+                origin_badge: String::new(),
+            },
+            IrRowData {
+                row_kind: "inst",
+                code_text: "ret v1".into(),
+                origin_vas: vec![0x402164],
+                primary_va: Some(0x402164),
+                origin_badge: String::new(),
+            },
+        ];
+        let ir_styled = render_graph_ir_line_styled(&ir_rows[1], &pal, true);
+        assert!(ir_styled.contains("<font color="));
+        assert!(!ir_styled.contains("style="));
+        assert!(ir_styled.contains("[mir.sccp]"));
+
+        let ranges = [(0x402140, 0x402158), (0x402160, 0x402168)];
+        let grouped = group_ir_rows_by_block(&ir_rows, &ranges);
+        assert_eq!(grouped.get(&0x402140).map(Vec::len), Some(1));
+        assert_eq!(grouped.get(&0x402160).map(Vec::len), Some(1));
     }
 }

@@ -14,11 +14,11 @@ use crate::Session;
 use crate::disasm::{Line, Options};
 use crate::functions::FunctionsError;
 use fg_core::Va;
-use fg_ir::{Syntax, Token};
+use fg_ir::{Flow, Syntax, Token};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One decoded instruction or bad-byte line inside a [`GraphBlockView`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -31,6 +31,9 @@ pub struct GraphBlockLine {
     pub text: String,
     /// Syntax-colored display tokens.
     pub tokens: Vec<Token>,
+    /// Control-flow classification of the instruction, if decoded cleanly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow: Option<Flow>,
     /// Optional user comment attached to `va`.
     pub comment: Option<String>,
 }
@@ -115,6 +118,26 @@ pub fn build(
     metrics: &GraphMetrics,
     cancel: &AtomicBool,
 ) -> Result<FunctionGraph, GraphError> {
+    build_with_block_sizes(session, entry, mode, syntax, metrics, cancel, None, true)
+}
+
+/// Builds the laid-out [`FunctionGraph`] for `entry` with optional pre-measured
+/// per-block dimensions (for example, MIR block cards) and optional assembly
+/// line decoding.
+#[allow(clippy::too_many_arguments)]
+pub fn build_with_block_sizes(
+    session: &Session,
+    entry: Va,
+    mode: LayoutMode,
+    syntax: Syntax,
+    metrics: &GraphMetrics,
+    cancel: &AtomicBool,
+    custom_sizes: Option<&BTreeMap<Va, (f32, f32)>>,
+    decode_asm: bool,
+) -> Result<FunctionGraph, GraphError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GraphError::Cancelled);
+    }
     let arch = session
         .arch()
         .ok_or(GraphError::Functions(FunctionsError::NoDecoder))?;
@@ -130,13 +153,18 @@ pub fn build(
     let opts = Options::with_syntax(syntax);
 
     // Estimate block dimensions without decoding hidden blocks up front when the
-    // function is large in Auto/Neighborhood mode.
+    // function is large in Auto/Neighborhood mode or when custom sizes are supplied.
     let mut decoded_cache: BTreeMap<Va, Vec<GraphBlockLine>> = BTreeMap::new();
-    let decode_small_eagerly = func.blocks.len() <= DEFAULT_LARGE_FUNCTION_THRESHOLD
+    let decode_small_eagerly = decode_asm
+        && custom_sizes.is_none()
+        && func.blocks.len() <= DEFAULT_LARGE_FUNCTION_THRESHOLD
         && !matches!(mode, LayoutMode::Neighborhood { .. });
 
     if decode_small_eagerly {
         for (&start, blk) in &func.blocks {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(GraphError::Cancelled);
+            }
             decoded_cache.insert(start, decode_block_lines(session, start, blk.end, opts));
         }
     }
@@ -146,6 +174,11 @@ pub fn build(
         func,
         &cfg.tables,
         &|start, blk| {
+            if let Some(sizes) = custom_sizes
+                && let Some(&(w, h)) = sizes.get(&start)
+            {
+                return (w, h);
+            }
             if let Some(lines) = decoded_cache.get(&start) {
                 measure_block(lines, metrics)
             } else {
@@ -165,13 +198,19 @@ pub fn build(
     )
     .map_err(|LayoutError::Cancelled| GraphError::Cancelled)?;
 
-    // Decode only the visible nodes (in Neighborhood mode on huge functions, this
-    // avoids decoding thousands of hidden blocks).
+    // Decode only the visible nodes when assembly lines were requested.
     let mut blocks = Vec::with_capacity(layout.nodes.len());
     for node in &layout.nodes {
-        let lines = match decoded_cache.remove(&node.start) {
-            Some(l) => l,
-            None => decode_block_lines(session, node.start, node.end, opts),
+        if cancel.load(Ordering::Relaxed) {
+            return Err(GraphError::Cancelled);
+        }
+        let lines = if decode_asm {
+            match decoded_cache.remove(&node.start) {
+                Some(l) => l,
+                None => decode_block_lines(session, node.start, node.end, opts),
+            }
+        } else {
+            Vec::new()
         };
         blocks.push(GraphBlockView {
             id: node.id,
@@ -217,6 +256,7 @@ fn decode_block_lines(session: &Session, start: Va, end: Va, opts: Options) -> V
                     bytes_hex,
                     text,
                     tokens: il.tokens,
+                    flow: Some(il.insn.flow),
                     comment,
                 });
             }
@@ -226,6 +266,7 @@ fn decode_block_lines(session: &Session, start: Va, end: Va, opts: Options) -> V
                     bytes_hex: format_bytes_hex(&bytes),
                     text: format!("<bad: {error}>"),
                     tokens: Vec::new(),
+                    flow: None,
                     comment: session.comment_at(va),
                 });
             }
@@ -260,4 +301,88 @@ fn format_bytes_hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Session;
+
+    fn sample_elf_session() -> Option<Session> {
+        for path in ["/bin/true", "/usr/bin/true"] {
+            if let Ok(sess) = Session::open(path) {
+                return Some(sess);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn custom_block_sizes_and_skip_asm_decode() {
+        let Some(sess) = sample_elf_session() else {
+            return;
+        };
+        let funcs = sess.functions().expect("recover functions");
+        let Some(first) = funcs.functions.first() else {
+            return;
+        };
+        let metrics = GraphMetrics::default();
+        let cancel = AtomicBool::new(false);
+
+        let full = sess
+            .function_graph(
+                first.entry,
+                LayoutMode::Auto,
+                Syntax::Intel,
+                &metrics,
+                &cancel,
+            )
+            .expect("build default graph");
+        assert!(!full.blocks.is_empty());
+        assert!(!full.blocks[0].lines.is_empty());
+
+        let mut custom = BTreeMap::new();
+        custom.insert(full.blocks[0].start, (412.0, 144.0));
+        let mir_sized = sess
+            .function_graph_with_block_sizes(
+                first.entry,
+                LayoutMode::Auto,
+                Syntax::Intel,
+                &metrics,
+                &cancel,
+                Some(&custom),
+                false,
+            )
+            .expect("build custom-sized graph");
+        assert_eq!(mir_sized.blocks.len(), full.blocks.len());
+        let b0 = mir_sized
+            .blocks
+            .iter()
+            .find(|b| b.start == full.blocks[0].start)
+            .expect("entry block present");
+        assert!((b0.width - 412.0).abs() < 0.01);
+        assert!((b0.height - 144.0).abs() < 0.01);
+        assert!(mir_sized.blocks.iter().all(|b| b.lines.is_empty()));
+    }
+
+    #[test]
+    fn pre_cancelled_graph_aborts_immediately() {
+        let Some(sess) = sample_elf_session() else {
+            return;
+        };
+        let funcs = sess.functions().expect("recover functions");
+        let Some(first) = funcs.functions.first() else {
+            return;
+        };
+        let metrics = GraphMetrics::default();
+        let cancel = AtomicBool::new(true);
+        let res = sess.function_graph(
+            first.entry,
+            LayoutMode::Auto,
+            Syntax::Intel,
+            &metrics,
+            &cancel,
+        );
+        assert!(matches!(res, Err(GraphError::Cancelled)));
+    }
 }

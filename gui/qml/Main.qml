@@ -22,6 +22,7 @@ ApplicationWindow {
     property bool showFactsInspector: true
     property bool showBytesColumn: true
     property string bottomLeftTab: "hex"
+    property string activeView: "workbench"
 
     readonly property bool textInputFocused: activeFocusItem !== null && (activeFocusItem instanceof TextInput)
     readonly property bool singleKeyShortcutsEnabled:
@@ -39,6 +40,7 @@ ApplicationWindow {
             disasmModel.rehighlight()
             irModel.rehighlight()
             hexModel.rehighlight()
+            graphNodeModel.rehighlight()
             themeModel.syncFromHub()
         }
         onThemesChanged: {
@@ -78,6 +80,10 @@ ApplicationWindow {
         onConsoleUpdated: {
             consoleModel.syncFromHub()
         }
+        onGraphUpdated: {
+            graphNodeModel.syncFromHub()
+            graphStubModel.syncFromHub()
+        }
         onCursorSynced: function(vaHex) {
             functionModel.setSelectedVa(app.selectedFunctionHex)
             var dIdx = disasmModel.setCursorVa(vaHex)
@@ -88,6 +94,7 @@ ApplicationWindow {
             if (iIdx >= 0) {
                 irPane.scrollToRow(iIdx)
             }
+            graphNodeModel.setCursorVa(vaHex)
         }
         onSmokeTestFinished: {
             Qt.quit()
@@ -102,6 +109,8 @@ ApplicationWindow {
     FactsListModel { id: factsModel }
     StackFrameListModel { id: stackModel }
     ConsoleListModel { id: consoleModel }
+    GraphNodeListModel { id: graphNodeModel }
+    GraphStubListModel { id: graphStubModel }
     ThemeListModel { id: themeModel }
     StoreSearchModel { id: storeModel }
     CommandListModel { id: commandModel }
@@ -122,6 +131,11 @@ ApplicationWindow {
         sequence: "G"
         enabled: root.singleKeyShortcutsEnabled
         onActivated: openGotoDialog()
+    }
+    Shortcut {
+        sequence: "Space"
+        enabled: root.singleKeyShortcutsEnabled
+        onActivated: setActiveView(root.activeView === "graph" ? "workbench" : "graph")
     }
     Shortcut {
         sequence: "N"
@@ -159,6 +173,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+,"
         onActivated: themeStoreDialog.open()
+    }
+
+    function setActiveView(viewId) {
+        var next = viewId === "graph" ? "graph" : "workbench"
+        if (root.activeView === next) return
+        root.activeView = next
+        app.activateGraphView(next === "graph")
     }
 
     function openGotoDialog() {
@@ -200,6 +221,14 @@ ApplicationWindow {
             app.reopenDiagnosticsPrompt()
         } else if (actionId === "set_syntax") {
             app.setSyntax(actionArg)
+        } else if (actionId === "toggle_graph_view") {
+            setActiveView(root.activeView === "graph" ? "workbench" : "graph")
+        } else if (actionId === "set_graph_content") {
+            setActiveView("graph")
+            app.setGraphContent(actionArg)
+        } else if (actionId === "set_graph_mode") {
+            setActiveView("graph")
+            app.setGraphMode(actionArg)
         } else if (actionId === "set_ir_tier") {
             app.setIrTierMode(actionArg)
         } else if (actionId === "toggle_ssa") {
@@ -253,6 +282,8 @@ ApplicationWindow {
             Layout.preferredHeight: Theme.topBarHeight
             theme: themeBridge
             controller: app
+            activeView: root.activeView
+            onViewSelected: function(viewId) { root.setActiveView(viewId) }
             onOpenBinaryClicked: openBinaryDialog.open()
             onCommandPaletteClicked: {
                 commandModel.rebuild("")
@@ -431,16 +462,20 @@ ApplicationWindow {
                         }
                     }
 
-                    // Center vertical SplitView: (Disasm | IR) over (Hex/Stack/Console | Xrefs)
-                    SplitView {
+                    // Center area: either Workbench SplitView or Interactive GPU CFG Graph
+                    Item {
                         SplitView.fillWidth: true
                         SplitView.minimumWidth: 520
-                        orientation: Qt.Vertical
 
-                        handle: Rectangle {
-                            implicitHeight: 1
-                            color: SplitHandle.hovered ? themeBridge.accent : themeBridge.borderSubtle
-                        }
+                        SplitView {
+                            anchors.fill: parent
+                            visible: root.activeView === "workbench"
+                            orientation: Qt.Vertical
+
+                            handle: Rectangle {
+                                implicitHeight: 1
+                                color: SplitHandle.hovered ? themeBridge.accent : themeBridge.borderSubtle
+                            }
 
                         SplitView {
                             SplitView.fillHeight: true
@@ -646,6 +681,17 @@ ApplicationWindow {
                                 model: xrefsModel
                             }
                         }
+                        }
+
+                        CfgGraphView {
+                            id: cfgGraphView
+                            anchors.fill: parent
+                            visible: root.activeView === "graph"
+                            theme: themeBridge
+                            controller: app
+                            graphModel: graphNodeModel
+                            stubModel: graphStubModel
+                        }
                     }
 
                     // Right-hand Facts & Evidence Inspector
@@ -705,6 +751,14 @@ ApplicationWindow {
                 }
 
                 Item { Layout.fillWidth: true }
+
+                Text {
+                    visible: root.activeView === "graph" && graphNodeModel.layoutStatusText.length > 0
+                    text: graphNodeModel.layoutStatusText
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.fontSizeSm
+                    color: themeBridge.accent
+                }
 
                 Text {
                     visible: app.cursorLocationLabel.length > 0
