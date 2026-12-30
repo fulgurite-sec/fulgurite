@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use or refer to this software, please cite it as below."
 title: "Fulgurite: a disassembler whose guesses are visible, explainable and reversible"
 type: software
-version: "0.2.0"
-date-released: 2026-12-28
+version: "0.3.0"
+date-released: 2026-12-30
 doi: "10.5281/zenodo.25066194"
 identifiers:
   - type: doi
@@ -22,19 +22,23 @@ authors:
 repository-code: "https://github.com/fulgurite-sec/fulgurite"
 url: "https://navedkhan.dev/"
 abstract: >-
-  A reverse-engineering tool for x86-64 and AArch64 ELF and PE binaries that
-  attaches a confidence and its evidence to every claim it makes,
-  can explain any result, and lets the user reject an inference so it stays
-  rejected. It includes hardened ELF and PE loaders, an x86 decoder, an
-  AArch64 decoder generated from Arm's machine-readable specification, a fact
-  store with confidence and evidence, function and control-flow recovery, and
-  cross-references, checked against readelf, objdump and llvm-mc oracles, and
-  a scorer that compares its function recovery with existing disassemblers.
+  A reverse-engineering tool for x86-64, x86-32, and AArch64 ELF and PE binaries
+  that attaches a confidence and its evidence to every claim it makes, can explain
+  any result, and lets the user reject an inference so it stays rejected. It
+  includes hardened ELF and PE loaders, an x86 decoder, an AArch64 decoder
+  generated from Arm's machine-readable specification, a fact store with
+  confidence and evidence, function and control-flow recovery, cross-references,
+  a real-CPU-verified LIR/MIR/SSA intermediate representation with stack-frame
+  and ABI analysis, a native Rust and QML desktop workbench (fulg-gui), and a
+  scorer that compares its function recovery with existing disassemblers.
 keywords:
   - reverse engineering
   - disassembler
   - binary analysis
   - function recovery
+  - intermediate representation
+  - static single assignment
+  - desktop gui
   - elf
   - pe
   - x86-64

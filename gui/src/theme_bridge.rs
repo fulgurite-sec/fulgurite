@@ -523,7 +523,20 @@ pub fn strip_file_url(input: &str) -> String {
     let Some(rest) = trimmed.strip_prefix("file://") else {
         return trimmed.to_string();
     };
-    percent_decode(rest)
+    let decoded = percent_decode(rest);
+    // Qt FileDialog on Windows emits `file:///C:/Users/...`, which leaves a
+    // leading `/` before the drive letter after stripping `file://`.
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 4
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && (bytes[3] == b'/' || bytes[3] == b'\\')
+    {
+        decoded[1..].to_string()
+    } else {
+        decoded
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -551,5 +564,23 @@ fn hex_nibble(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_file_url;
+
+    #[test]
+    fn strip_file_url_handles_unix_and_windows_paths() {
+        assert_eq!(strip_file_url("/bin/true"), "/bin/true");
+        assert_eq!(
+            strip_file_url("file:///home/user/my%20dir/app"),
+            "/home/user/my dir/app"
+        );
+        assert_eq!(
+            strip_file_url("file:///C:/Users/user/my%20dir/app.exe"),
+            "C:/Users/user/my dir/app.exe"
+        );
     }
 }

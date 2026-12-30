@@ -27,6 +27,10 @@ fn main() {
     let mut binary_path: Option<String> = None;
 
     for arg in env::args().skip(1) {
+        if arg == "--version" || arg == "-V" {
+            println!("fulg-gui {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
         if arg == "--smoke-test" {
             smoke_test = true;
         } else if binary_path.is_none() && !arg.starts_with('-') {

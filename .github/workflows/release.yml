@@ -3,15 +3,20 @@
 
 name: release
 
-# Runs when a version tag is pushed (git tag -s v0.1.0 && git push origin v0.1.0).
-# Builds `fulg` for five targets, signs every archive and the checksum file with
-# cosign (keyless: the signature names this workflow, no key is stored),
-# attests their build provenance, and creates the GitHub release with the
-# notes from CHANGELOG.md. A tag with a suffix (v0.1.0-rc.1) makes a
-# pre-release.
+# Runs when a version tag is pushed (git tag -s v0.3.0 && git push origin v0.3.0),
+# or manually via `workflow_dispatch` as a dry-run on `main` (which executes the
+# full 5-target desktop build, Qt6 bundling, and clean-environment smoke tests
+# without creating a GitHub release or minting a Zenodo DOI).
+#
+# Starting with v0.3.0, public releases ship self-contained `fulg-gui` desktop
+# bundles (Linux x86-64/ARM64, macOS Apple silicon/Intel, Windows x86-64) with
+# the frozen v0.2.0 `fulg` CLI included inside each GUI archive. Standalone CLI
+# release archives are retired; further CLI/headless improvements are gated
+# behind a subscription model.
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,15 +36,25 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The tag matches the workspace version, and CHANGELOG.md has its section
+      - name: Workspace, GUI version and CHANGELOG.md match
         id: version
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          base="${version%%-*}"
           cargo="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
-          if [ "$base" != "$cargo" ]; then
-            echo "tag $GITHUB_REF_NAME does not match the workspace version $cargo" >&2
+          gui_cargo="$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' gui/Cargo.toml)"
+          if [ -z "$cargo" ] || [ "$cargo" != "$gui_cargo" ]; then
+            echo "Cargo.toml ($cargo) and gui/Cargo.toml ($gui_cargo) versions do not match" >&2
             exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            base="${version%%-*}"
+            if [ "$base" != "$cargo" ]; then
+              echo "tag $GITHUB_REF_NAME does not match the workspace version $cargo" >&2
+              exit 1
+            fi
+          else
+            version="$cargo"
+            base="$cargo"
           fi
           if ! grep -q "^## $base " CHANGELOG.md; then
             echo "CHANGELOG.md has no '## $base (date)' section" >&2
@@ -54,58 +69,167 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
-          - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
-          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, qt_host: linux, qt_arch: linux_gcc_64 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, qt_host: linux_arm64, qt_arch: linux_gcc_arm64 }
+          - { target: aarch64-apple-darwin, os: macos-15, qt_host: mac, qt_arch: clang_64 }
+          - { target: x86_64-apple-darwin, os: macos-15-intel, qt_host: mac, qt_arch: clang_64 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025, qt_host: windows, qt_arch: win64_msvc2022_64 }
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libegl1 libxkbcommon0 libfontconfig1 \
+            libdbus-1-3 libxcb-cursor0 libssl-dev pkg-config \
+            patchelf binutils python3
+      - name: Setup MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Install Qt 6.8 LTS
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.8.3'
+          host: ${{ matrix.qt_host }}
+          target: 'desktop'
+          arch: ${{ matrix.qt_arch }}
+          cache: true
       - name: Toolchain
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal --target "$TARGET"
           rustup default stable
           rustc --version
-      - name: musl C compiler (the bundled SQLite is C)
-        if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
-      - name: Build
-        shell: bash
-        run: cargo build --release --locked -p fg-cli --target "$TARGET"
-      - name: Static on Linux
-        if: contains(matrix.target, 'musl')
-        run: |
-          kind="$(file "target/$TARGET/release/fulg")"
-          echo "$kind"
-          grep -qE 'static-pie linked|statically linked' <<< "$kind"
-      - name: Runs
+      - name: Build fulg-gui
         shell: bash
         run: |
-          out="$("target/$TARGET/release/fulg" --version)"
-          echo "$out"
-          [ "$out" = "fulg ${VERSION%%-*}" ]
-      - name: Archive
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export QMAKE="$QT_ROOT_DIR/bin/qmake.exe"
+          else
+            export QMAKE="$QT_ROOT_DIR/bin/qmake"
+          fi
+          cargo build --release --locked --manifest-path gui/Cargo.toml --target "$TARGET"
+      - name: Build frozen v0.2.0 fulg CLI
         shell: bash
         run: |
+          git worktree add ../fulg-v020 v0.2.0
+          cargo build --release --locked --manifest-path ../fulg-v020/Cargo.toml -p fg-cli --target "$TARGET"
+      - name: Bundle and verify (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          base="${VERSION%%-*}"
           name="fulgurite-$VERSION-$TARGET"
           mkdir -p "dist/$name"
-          case "$TARGET" in
-            *windows*) exe=fulg.exe ;;
-            *) exe=fulg ;;
-          esac
-          cp "target/$TARGET/release/$exe" LICENSE NOTICE README.md "dist/$name/"
+          cp "gui/target/$TARGET/release/fulg-gui" "dist/$name/"
+          cp "../fulg-v020/target/$TARGET/release/fulg" "dist/$name/"
+          cp LICENSE NOTICE README.md "dist/$name/"
+          bash tools/release/bundle-linux-gui.sh "$QT_ROOT_DIR" "dist/$name"
+          gui_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "dist/$name/fulg-gui" --version)"
+          echo "$gui_ver"
+          [ "$gui_ver" = "fulg-gui $base" ]
+          cli_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "dist/$name/fulg" --version)"
+          echo "$cli_ver"
+          [ "$cli_ver" = "fulg 0.2.0" ]
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" QT_QPA_PLATFORM=offscreen \
+            "dist/$name/fulg-gui" --smoke-test /bin/true
           cd dist || exit 1
-          case "$TARGET" in
-            *windows*) 7z a -tzip "$name.zip" "$name" >/dev/null ;;
-            *) tar -czf "$name.tar.gz" "$name" ;;
-          esac
+          tar -czf "$name.tar.gz" "$name"
           rm -r "$name"
-          ls -l
+          ls -lh
+      - name: Bundle and verify (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          base="${VERSION%%-*}"
+          name="fulgurite-$VERSION-$TARGET"
+          app="dist/$name/Fulgurite.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/PlugIns/platforms"
+          cp "gui/target/$TARGET/release/fulg-gui" "$app/Contents/MacOS/fulg-gui"
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>Fulgurite</string>
+            <key>CFBundleDisplayName</key>
+            <string>Fulgurite</string>
+            <key>CFBundleIdentifier</key>
+            <string>org.fulgurite-sec.fulgurite</string>
+            <key>CFBundleExecutable</key>
+            <string>fulg-gui</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>$base</string>
+            <key>CFBundleVersion</key>
+            <string>$VERSION</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+            <key>LSMinimumSystemVersion</key>
+            <string>13.0</string>
+          </dict>
+          </plist>
+          EOF
+          if [ -f "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" ]; then
+            cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" "$app/Contents/PlugIns/platforms/"
+          fi
+          "$QT_ROOT_DIR/bin/macdeployqt" "$app" -qmldir=gui/qml -no-strip
+          cp "../fulg-v020/target/$TARGET/release/fulg" "dist/$name/fulg"
+          cp LICENSE NOTICE README.md "dist/$name/"
+          gui_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$app/Contents/MacOS/fulg-gui" --version)"
+          echo "$gui_ver"
+          [ "$gui_ver" = "fulg-gui $base" ]
+          cli_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "dist/$name/fulg" --version)"
+          echo "$cli_ver"
+          [ "$cli_ver" = "fulg 0.2.0" ]
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" QT_QPA_PLATFORM=offscreen \
+            "$app/Contents/MacOS/fulg-gui" --smoke-test
+          cd dist || exit 1
+          tar -czf "$name.tar.gz" "$name"
+          rm -r "$name"
+          ls -lh
+      - name: Bundle and verify (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          base="${VERSION%%-*}"
+          name="fulgurite-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp "gui/target/$TARGET/release/fulg-gui.exe" "dist/$name/"
+          cp "../fulg-v020/target/$TARGET/release/fulg.exe" "dist/$name/"
+          cp LICENSE NOTICE README.md "dist/$name/"
+          "$QT_ROOT_DIR/bin/windeployqt.exe" --release --qmldir gui/qml \
+            --no-translations --no-compiler-runtime "dist/$name/fulg-gui.exe"
+          if [ ! -f "dist/$name/platforms/qoffscreen.dll" ] && [ -f "$QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" ]; then
+            mkdir -p "dist/$name/platforms"
+            cp "$QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" "dist/$name/platforms/"
+          fi
+          # Verify bundled executable with Qt SDK environment variables cleared.
+          clean_path="$(python3 -c 'import os; qt = os.environ.get("QT_ROOT_DIR", "").lower().replace("\\", "/"); parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if not qt or qt not in p.lower().replace("\\", "/")]; print(os.pathsep.join(parts))')"
+          gui_ver="$(env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH PATH="$clean_path" "dist/$name/fulg-gui.exe" --version | tr -d '\r')"
+          echo "$gui_ver"
+          [ "$gui_ver" = "fulg-gui $base" ]
+          cli_ver="$(env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH PATH="$clean_path" "dist/$name/fulg.exe" --version | tr -d '\r')"
+          echo "$cli_ver"
+          [ "$cli_ver" = "fulg 0.2.0" ]
+          env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH \
+            PATH="$clean_path" QT_QPA_PLATFORM=offscreen \
+            "dist/$name/fulg-gui.exe" --smoke-test "dist/$name/fulg.exe"
+          cd dist || exit 1
+          7z a -tzip "$name.zip" "$name" >/dev/null
+          rm -r "$name"
+          ls -lh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
@@ -115,6 +239,7 @@ jobs:
   publish:
     name: sign and publish
     needs: [check, build]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       # contents: write only to create the GitHub release.

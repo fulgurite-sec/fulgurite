@@ -82,8 +82,8 @@ impl Default for GuiConfig {
 }
 
 impl GuiConfig {
-    /// Default config path (`$XDG_CONFIG_HOME/fulgurite/gui.json` or
-    /// `$HOME/.config/fulgurite/gui.json`).
+    /// Default config path (`$XDG_CONFIG_HOME/fulgurite/gui.json`,
+    /// `$HOME/.config/fulgurite/gui.json`, or `%APPDATA%\fulgurite\gui.json` on Windows).
     #[must_use]
     pub fn default_path() -> PathBuf {
         let base = std::env::var_os("XDG_CONFIG_HOME")
@@ -91,6 +91,16 @@ impl GuiConfig {
             .map(PathBuf::from)
             .or_else(|| {
                 std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".config"))
+            })
+            .or_else(|| {
+                std::env::var_os("APPDATA")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
                     .filter(|v| !v.is_empty())
                     .map(|h| PathBuf::from(h).join(".config"))
             })

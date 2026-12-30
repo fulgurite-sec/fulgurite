@@ -15,7 +15,7 @@ use std::time::Duration;
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-const USER_AGENT: &str = "fulg-gui/0.2";
+const USER_AGENT: &str = concat!("fulg-gui/", env!("CARGO_PKG_VERSION"));
 const MAX_REDIRECT_HOPS: usize = 3;
 
 /// Synchronous HTTPS client backed by OS native TLS (`native-tls`).
