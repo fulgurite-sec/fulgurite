@@ -152,21 +152,18 @@ jobs:
       - name: Format
         run: cargo fmt --manifest-path gui/Cargo.toml --check
       - name: QML lint
-        run: '"$Qt6_DIR/bin/qmllint" -I "$Qt6_DIR/qml" gui/qml/*.qml'
+        run: '"$QT_ROOT_DIR/bin/qmllint" -I "$QT_ROOT_DIR/qml" gui/qml/*.qml'
       - name: Lint
         env:
-          QMAKE: ${{ env.Qt6_DIR }}/bin/qmake
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
         run: cargo clippy --manifest-path gui/Cargo.toml --all-targets --locked -- -D warnings
       - name: Unit tests
         env:
-          QMAKE: ${{ env.Qt6_DIR }}/bin/qmake
-          LD_LIBRARY_PATH: ${{ env.Qt6_DIR }}/lib
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
         run: cargo test --manifest-path gui/Cargo.toml --locked
       - name: Headless offscreen smoke test
         env:
-          QMAKE: ${{ env.Qt6_DIR }}/bin/qmake
-          LD_LIBRARY_PATH: ${{ env.Qt6_DIR }}/lib
-          QT_PLUGIN_PATH: ${{ env.Qt6_DIR }}/plugins
-          QML_IMPORT_PATH: ${{ env.Qt6_DIR }}/qml
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          QML_IMPORT_PATH: ${{ env.QT_ROOT_DIR }}/qml
           QT_QPA_PLATFORM: offscreen
         run: cargo run --manifest-path gui/Cargo.toml --locked -- --smoke-test /bin/true
