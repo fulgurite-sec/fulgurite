@@ -17,6 +17,7 @@ Rectangle {
     signal commandPaletteClicked()
     signal themeStoreClicked()
     signal diagnosticsClicked()
+    signal settingsClicked()
 
     color: theme.bgElevated
 
@@ -226,19 +227,40 @@ Rectangle {
                         onClicked: bar.viewSelected("graph")
                     }
                 }
-                Text {
-                    text: "Overview"
-                    font.family: Theme.fontUi
-                    font.pixelSize: 11
-                    color: theme.textMuted
-                    leftPadding: 8
-                    rightPadding: 8
-                    ToolTip.visible: ovMa.containsMouse
-                    ToolTip.text: "Binary Overview & Checksec tab lands in Step 6"
+                Rectangle {
+                    height: 20
+                    implicitWidth: ovRow.implicitWidth + 14
+                    radius: 3
+                    color: bar.activeView === "overview"
+                           ? theme.bgSelection
+                           : (ovMa.containsMouse ? theme.bgHover : "transparent")
+                    border.color: bar.activeView === "overview" ? theme.accent : "transparent"
+                    border.width: 1
+                    RowLayout {
+                        id: ovRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Text {
+                            text: "Overview"
+                            font.family: Theme.fontUi
+                            font.pixelSize: 11
+                            font.weight: bar.activeView === "overview" ? Font.DemiBold : Font.Normal
+                            color: bar.activeView === "overview" ? theme.textPrimary : theme.textSecondary
+                        }
+                        Rectangle {
+                            visible: bar.controller.hasBinary && (bar.controller.ovRwxCount > 0 || bar.controller.ovAnomalyCount > 0)
+                            width: 6
+                            height: 6
+                            radius: 3
+                            color: bar.controller.ovRwxCount > 0 ? theme.confLow : theme.confMedium
+                        }
+                    }
                     MouseArea {
                         id: ovMa
                         anchors.fill: parent
                         hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: bar.viewSelected("overview")
                     }
                 }
             }
@@ -274,7 +296,7 @@ Rectangle {
                     Text {
                         id: kTxt
                         anchors.centerIn: parent
-                        text: "Ctrl+K"
+                        text: bar.controller.keyPalette
                         font.family: Theme.fontMono
                         font.pixelSize: 9
                         color: theme.textSecondary
@@ -493,6 +515,31 @@ Rectangle {
             contentItem: Text {
                 text: parent.text
                 color: controller.diagnosticsOptIn ? theme.confCertain : theme.textSecondary
+                font.family: Theme.fontUi
+                font.pixelSize: 11
+                leftPadding: 8
+                rightPadding: 8
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
+        // Settings & Keybind Presets button
+        Button {
+            text: "Settings"
+            implicitHeight: 26
+            ToolTip.visible: hovered
+            ToolTip.text: "Settings & Keybind Presets (Ctrl+,)"
+            onClicked: bar.settingsClicked()
+            background: Rectangle {
+                color: parent.hovered ? theme.bgHover : theme.bgSurface
+                border.color: theme.borderSubtle
+                border.width: 1
+                radius: Theme.radiusSm
+            }
+            contentItem: Text {
+                text: parent.text
+                color: theme.textSecondary
                 font.family: Theme.fontUi
                 font.pixelSize: 11
                 leftPadding: 8

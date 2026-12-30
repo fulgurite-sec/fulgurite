@@ -86,8 +86,47 @@ pub mod qobject {
         #[qproperty(bool, diagnostics_opt_in)]
         #[qproperty(bool, diagnostics_suppressed)]
         #[qproperty(QString, diagnostics_endpoint_label)]
+        #[qproperty(QString, diagnostics_endpoint_value)]
         #[qproperty(QString, diagnostics_preview_json)]
         #[qproperty(QString, diagnostics_status)]
+        // --- Binary Overview Summary ---
+        #[qproperty(QString, ov_format)]
+        #[qproperty(QString, ov_arch)]
+        #[qproperty(QString, ov_kind)]
+        #[qproperty(QString, ov_entry_hex)]
+        #[qproperty(QString, ov_file_size)]
+        #[qproperty(QString, ov_sha256)]
+        #[qproperty(QString, ov_build_id)]
+        #[qproperty(bool, ov_stripped)]
+        #[qproperty(QString, ov_libraries)]
+        #[qproperty(i32, ov_library_count)]
+        #[qproperty(i32, ov_symbol_count)]
+        #[qproperty(i32, ov_import_count)]
+        #[qproperty(i32, ov_export_count)]
+        #[qproperty(i32, ov_rwx_count)]
+        #[qproperty(i32, ov_anomaly_count)]
+        #[qproperty(QString, ov_func_count_text)]
+        #[qproperty(QString, ov_block_count_text)]
+        // --- Strings Scan State ---
+        #[qproperty(bool, strings_busy)]
+        #[qproperty(i32, strings_min_len)]
+        #[qproperty(bool, strings_include_exec)]
+        #[qproperty(QString, strings_status)]
+        // --- Settings & Keybind Presets ---
+        #[qproperty(QString, default_ir_tier)]
+        #[qproperty(i32, default_string_min_len)]
+        #[qproperty(QString, settings_error)]
+        #[qproperty(QString, keybind_preset)]
+        #[qproperty(QString, key_palette)]
+        #[qproperty(QString, key_goto)]
+        #[qproperty(QString, key_toggle_graph)]
+        #[qproperty(QString, key_rename)]
+        #[qproperty(QString, key_comment)]
+        #[qproperty(QString, key_xrefs)]
+        #[qproperty(QString, key_nav_back)]
+        #[qproperty(QString, key_nav_forward)]
+        #[qproperty(bool, key_nav_back_single_key)]
+        #[qproperty(bool, key_xrefs_single_key)]
         type AppController = super::AppControllerRust;
 
         #[qsignal]
@@ -116,6 +155,18 @@ pub mod qobject {
 
         #[qsignal]
         fn graph_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
+        fn overview_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
+        fn symbols_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
+        fn strings_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
+        fn keybinds_updated(self: Pin<&mut AppController>);
 
         #[qsignal]
         fn cursor_synced(self: Pin<&mut AppController>, va_hex: QString);
@@ -254,6 +305,30 @@ pub mod qobject {
         /// Reopens the diagnostics prompt from the top bar or command palette.
         #[qinvokable]
         fn reopen_diagnostics_prompt(self: Pin<&mut AppController>);
+
+        /// Re-scans binary strings with custom minimum length and executable-segment option.
+        #[qinvokable]
+        fn rescan_strings(self: Pin<&mut AppController>, min_len: i32, include_exec: bool);
+
+        /// Jumps Hex View to an exact file offset (`"off:0x..."`) from Overview evidence or headers.
+        #[qinvokable]
+        fn jump_to_file_offset(self: Pin<&mut AppController>, offset_query: QString);
+
+        /// Applies a curated keybinding preset (`"fulgurite"`, `"ida"`, `"binja"`, `"ghidra"`).
+        #[qinvokable]
+        fn apply_keybind_preset(self: Pin<&mut AppController>, preset_id: QString);
+
+        /// Applies and persists Settings dialog preferences (returns `true` on success).
+        #[qinvokable]
+        fn apply_settings(
+            self: Pin<&mut AppController>,
+            syntax: QString,
+            ir_tier: QString,
+            string_min_len: i32,
+            diag_opt_in: bool,
+            diag_suppressed: bool,
+            diag_endpoint: QString,
+        ) -> bool;
     }
 
     impl cxx_qt::Threading for AppController {}
@@ -262,6 +337,7 @@ pub mod qobject {
 
 use crate::diagnostics::GuiConfig;
 use crate::hub::{HexSelection, format_bytes, hub, push_console};
+use crate::keybinds::{KeybindMap, KeybindPreset};
 use crate::theme_bridge::strip_file_url;
 use crate::worker::{
     AnalysisWorker, CursorInspectInfo, EditStateInfo, FunctionLoadedInfo, GraphContentMode,
@@ -353,8 +429,47 @@ pub struct AppControllerRust {
     diagnostics_opt_in: bool,
     diagnostics_suppressed: bool,
     diagnostics_endpoint_label: QString,
+    diagnostics_endpoint_value: QString,
     diagnostics_preview_json: QString,
     diagnostics_status: QString,
+
+    ov_format: QString,
+    ov_arch: QString,
+    ov_kind: QString,
+    ov_entry_hex: QString,
+    ov_file_size: QString,
+    ov_sha256: QString,
+    ov_build_id: QString,
+    ov_stripped: bool,
+    ov_libraries: QString,
+    ov_library_count: i32,
+    ov_symbol_count: i32,
+    ov_import_count: i32,
+    ov_export_count: i32,
+    ov_rwx_count: i32,
+    ov_anomaly_count: i32,
+    ov_func_count_text: QString,
+    ov_block_count_text: QString,
+
+    strings_busy: bool,
+    strings_min_len: i32,
+    strings_include_exec: bool,
+    strings_status: QString,
+
+    default_ir_tier: QString,
+    default_string_min_len: i32,
+    settings_error: QString,
+    keybind_preset: QString,
+    key_palette: QString,
+    key_goto: QString,
+    key_toggle_graph: QString,
+    key_rename: QString,
+    key_comment: QString,
+    key_xrefs: QString,
+    key_nav_back: QString,
+    key_nav_forward: QString,
+    key_nav_back_single_key: bool,
+    key_xrefs_single_key: bool,
 
     worker: Option<AnalysisWorker>,
     graph_worker: Option<GraphWorker>,
@@ -367,6 +482,8 @@ pub struct AppControllerRust {
     back_stack: Vec<NavEntry>,
     forward_stack: Vec<NavEntry>,
     smoke_test: bool,
+    smoke_graph_done: bool,
+    smoke_strings_done: bool,
 }
 
 impl Default for AppControllerRust {
@@ -378,9 +495,18 @@ impl Default for AppControllerRust {
             .map(|g| g.to_pretty_json())
             .unwrap_or_else(|_| "{}".into());
         let smoke_test = hub().smoke_test_mode.lock().map(|g| *g).unwrap_or(false);
+        let endpoint_value = cfg.diagnostics_endpoint.clone().unwrap_or_default();
         let endpoint_label = cfg
             .effective_endpoint()
             .unwrap_or_else(|| "Local preview only (no collector endpoint configured)".into());
+        let preset = KeybindPreset::from_id(&cfg.keybind_preset);
+        let kb = preset.map();
+        let ir_tier_str = if cfg.default_ir_tier == "lir" {
+            "lir"
+        } else {
+            "mir"
+        };
+        let min_len = cfg.default_string_min_len.clamp(2, 64) as i32;
 
         Self {
             has_binary: false,
@@ -399,8 +525,8 @@ impl Default for AppControllerRust {
             cursor_location_label: QString::from(""),
             status_text: QString::from("Open an ELF or PE binary to begin (Ctrl+O)"),
             syntax_mode: QString::from(cfg.syntax_mode.as_str()),
-            ir_tier: QString::from("mir"),
-            ir_ssa: true,
+            ir_tier: QString::from(ir_tier_str),
+            ir_ssa: ir_tier_str == "mir",
             ir_fold: false,
             ir_origins: false,
             ir_stats_badge: QString::from(""),
@@ -452,12 +578,51 @@ impl Default for AppControllerRust {
             diagnostics_opt_in: cfg.diagnostics_opt_in,
             diagnostics_suppressed: cfg.diagnostics_prompt_suppressed,
             diagnostics_endpoint_label: QString::from(endpoint_label.as_str()),
+            diagnostics_endpoint_value: QString::from(endpoint_value.as_str()),
             diagnostics_preview_json: QString::from(preview.as_str()),
             diagnostics_status: QString::from(if cfg.diagnostics_opt_in {
                 "Opted in (zero-PII calibration stats)"
             } else {
                 "Off"
             }),
+
+            ov_format: QString::from(""),
+            ov_arch: QString::from(""),
+            ov_kind: QString::from(""),
+            ov_entry_hex: QString::from(""),
+            ov_file_size: QString::from(""),
+            ov_sha256: QString::from(""),
+            ov_build_id: QString::from(""),
+            ov_stripped: false,
+            ov_libraries: QString::from(""),
+            ov_library_count: 0,
+            ov_symbol_count: 0,
+            ov_import_count: 0,
+            ov_export_count: 0,
+            ov_rwx_count: 0,
+            ov_anomaly_count: 0,
+            ov_func_count_text: QString::from("—"),
+            ov_block_count_text: QString::from("—"),
+
+            strings_busy: false,
+            strings_min_len: min_len,
+            strings_include_exec: false,
+            strings_status: QString::from(""),
+
+            default_ir_tier: QString::from(ir_tier_str),
+            default_string_min_len: min_len,
+            settings_error: QString::from(""),
+            keybind_preset: QString::from(preset.id()),
+            key_palette: QString::from(kb.palette),
+            key_goto: QString::from(kb.goto),
+            key_toggle_graph: QString::from(kb.toggle_graph),
+            key_rename: QString::from(kb.rename),
+            key_comment: QString::from(kb.comment),
+            key_xrefs: QString::from(kb.xrefs),
+            key_nav_back: QString::from(kb.nav_back),
+            key_nav_forward: QString::from(kb.nav_forward),
+            key_nav_back_single_key: KeybindMap::is_single_key(kb.nav_back),
+            key_xrefs_single_key: KeybindMap::is_single_key(kb.xrefs),
 
             worker: None,
             graph_worker: None,
@@ -470,6 +635,8 @@ impl Default for AppControllerRust {
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
             smoke_test,
+            smoke_graph_done: false,
+            smoke_strings_done: false,
         }
     }
 }
@@ -730,10 +897,8 @@ impl qobject::AppController {
                 self.as_mut().set_graph_status_banner(QString::from(""));
                 self.as_mut().graph_updated();
                 if self.rust().smoke_test {
-                    let qt_quit = self.qt_thread();
-                    let _ = qt_quit.queue(|mut obj| {
-                        obj.as_mut().smoke_test_finished();
-                    });
+                    self.as_mut().rust_mut().smoke_graph_done = true;
+                    self.as_mut().maybe_finish_smoke_test();
                 }
             }
             GraphEvent::Cancelled { generation } => {
@@ -757,12 +922,20 @@ impl qobject::AppController {
                 push_console("warn", message);
                 self.as_mut().console_updated();
                 if self.rust().smoke_test {
-                    let qt_quit = self.qt_thread();
-                    let _ = qt_quit.queue(|mut obj| {
-                        obj.as_mut().smoke_test_finished();
-                    });
+                    self.as_mut().rust_mut().smoke_graph_done = true;
+                    self.as_mut().maybe_finish_smoke_test();
                 }
             }
+        }
+    }
+
+    fn maybe_finish_smoke_test(self: Pin<&mut Self>) {
+        if self.rust().smoke_test && self.rust().smoke_graph_done && self.rust().smoke_strings_done
+        {
+            let qt_quit = self.qt_thread();
+            let _ = qt_quit.queue(|mut obj| {
+                obj.as_mut().smoke_test_finished();
+            });
         }
     }
 
@@ -862,8 +1035,21 @@ impl qobject::AppController {
                 if info.generation != latest_gen {
                     return;
                 }
+                let summary = info.overview.summary.clone();
+                if let Ok(mut guard) = hub().overview.lock() {
+                    *guard = Some(*info.overview);
+                }
+                if let Ok(mut guard) = hub().symbols.lock() {
+                    *guard = info.symbols;
+                }
+                if let Ok(mut guard) = hub().strings.lock() {
+                    guard.clear();
+                }
                 self.as_mut().set_has_binary(true);
                 self.as_mut().set_is_analyzing(true);
+                self.as_mut().set_strings_busy(true);
+                self.as_mut()
+                    .set_strings_status(QString::from("Scanning strings..."));
                 self.as_mut().set_unsaved_edits(0);
                 self.as_mut().set_can_undo(false);
                 self.as_mut().set_can_redo(false);
@@ -881,6 +1067,36 @@ impl qobject::AppController {
                     .set_relro_level(QString::from(info.relro_level));
                 self.as_mut()
                     .set_canary_level(QString::from(info.canary_level));
+                self.as_mut()
+                    .set_ov_format(QString::from(summary.format_name.as_str()));
+                self.as_mut()
+                    .set_ov_arch(QString::from(summary.arch_text.as_str()));
+                self.as_mut()
+                    .set_ov_kind(QString::from(summary.binary_kind.as_str()));
+                self.as_mut()
+                    .set_ov_entry_hex(QString::from(summary.entry_hex.as_str()));
+                self.as_mut()
+                    .set_ov_file_size(QString::from(summary.file_size_text.as_str()));
+                self.as_mut()
+                    .set_ov_sha256(QString::from(summary.sha256_hex.as_str()));
+                self.as_mut()
+                    .set_ov_build_id(QString::from(summary.build_id.as_str()));
+                self.as_mut().set_ov_stripped(summary.is_stripped);
+                self.as_mut()
+                    .set_ov_libraries(QString::from(summary.libraries_text.as_str()));
+                self.as_mut().set_ov_library_count(summary.library_count);
+                self.as_mut().set_ov_symbol_count(summary.symbol_count);
+                self.as_mut().set_ov_import_count(summary.import_count);
+                self.as_mut().set_ov_export_count(summary.export_count);
+                self.as_mut().set_ov_rwx_count(summary.rwx_count);
+                self.as_mut().set_ov_anomaly_count(summary.anomaly_count);
+                self.as_mut()
+                    .set_ov_func_count_text(QString::from(summary.function_count_text.as_str()));
+                self.as_mut()
+                    .set_ov_block_count_text(QString::from(summary.block_count_text.as_str()));
+                self.as_mut().overview_updated();
+                self.as_mut().symbols_updated();
+                self.as_mut().strings_updated();
                 self.as_mut().set_status_text(QString::from(
                     format!(
                         "Loaded {} ({}) — recovering functions & CFG...",
@@ -895,6 +1111,18 @@ impl qobject::AppController {
                     return;
                 }
                 let fn_count = info.functions.len();
+                let fn_str = fn_count.to_string();
+                let blk_str = info.total_blocks.to_string();
+                if let Ok(mut guard) = hub().overview.lock()
+                    && let Some(ref mut ov) = *guard
+                {
+                    ov.summary.function_count_text = fn_str.clone();
+                    ov.summary.block_count_text = blk_str.clone();
+                }
+                self.as_mut()
+                    .set_ov_func_count_text(QString::from(fn_str.as_str()));
+                self.as_mut()
+                    .set_ov_block_count_text(QString::from(blk_str.as_str()));
                 if let Ok(mut guard) = hub().functions.lock() {
                     *guard = info.functions;
                 }
@@ -921,6 +1149,36 @@ impl qobject::AppController {
                 self.as_mut().console_updated();
                 self.as_mut().functions_updated();
                 self.as_mut().maybe_send_diagnostics(&preview_json);
+                if self.rust().smoke_test && fn_count == 0 {
+                    self.as_mut().rust_mut().smoke_graph_done = true;
+                    self.as_mut().maybe_finish_smoke_test();
+                }
+            }
+            WorkerEvent::StringsReady {
+                generation,
+                strings,
+                min_len,
+                include_executable,
+                elapsed_ms,
+            } => {
+                if generation != latest_gen {
+                    return;
+                }
+                let count = strings.len();
+                if let Ok(mut guard) = hub().strings.lock() {
+                    *guard = strings;
+                }
+                self.as_mut().set_strings_busy(false);
+                self.as_mut().set_strings_min_len(min_len as i32);
+                self.as_mut().set_strings_include_exec(include_executable);
+                self.as_mut().set_strings_status(QString::from(
+                    format!("{count} strings ({elapsed_ms} ms)").as_str(),
+                ));
+                self.as_mut().strings_updated();
+                if self.rust().smoke_test {
+                    self.as_mut().rust_mut().smoke_strings_done = true;
+                    self.as_mut().maybe_finish_smoke_test();
+                }
             }
             WorkerEvent::FunctionLoaded(info) => {
                 if info.generation != latest_gen {
@@ -931,7 +1189,8 @@ impl qobject::AppController {
                     if self.rust().selected_function_va != 0 {
                         self.as_mut().activate_graph_view(true);
                     } else {
-                        self.as_mut().smoke_test_finished();
+                        self.as_mut().rust_mut().smoke_graph_done = true;
+                        self.as_mut().maybe_finish_smoke_test();
                     }
                 }
             }
@@ -1101,7 +1360,10 @@ impl qobject::AppController {
             r.graph_neighborhood_center = 0;
             r.graph_loaded_entry = 0;
             r.graph_dirty = true;
+            r.smoke_graph_done = false;
+            r.smoke_strings_done = false;
         }
+        let string_min_len = (*self.default_string_min_len()).clamp(2, 64) as usize;
         self.as_mut().set_graph_busy(false);
         self.as_mut().set_graph_status_banner(QString::from(""));
         self.as_mut().graph_updated();
@@ -1116,6 +1378,7 @@ impl qobject::AppController {
                 syntax,
                 ir_cfg,
                 xref_scope_cursor,
+                string_min_len,
                 generation,
             });
         }
@@ -1327,7 +1590,9 @@ impl qobject::AppController {
             return;
         }
         self.as_mut().set_syntax_mode(QString::from(m));
-        if let Ok(mut cfg) = hub().config.lock() {
+        if !self.rust().smoke_test
+            && let Ok(mut cfg) = hub().config.lock()
+        {
             cfg.syntax_mode = m.to_string();
             let _ = cfg.save(&GuiConfig::default_path());
         }
@@ -1669,7 +1934,9 @@ impl qobject::AppController {
     pub fn accept_diagnostics(mut self: Pin<&mut Self>) {
         self.as_mut().set_diagnostics_opt_in(true);
         self.as_mut().set_show_diagnostics_prompt(false);
-        if let Ok(mut cfg) = hub().config.lock() {
+        if !self.rust().smoke_test
+            && let Ok(mut cfg) = hub().config.lock()
+        {
             cfg.diagnostics_opt_in = true;
             let _ = cfg.save(&GuiConfig::default_path());
         }
@@ -1690,7 +1957,9 @@ impl qobject::AppController {
         self.as_mut().set_diagnostics_suppressed(true);
         self.as_mut().set_show_diagnostics_prompt(false);
         self.as_mut().set_diagnostics_status(QString::from("Off"));
-        if let Ok(mut cfg) = hub().config.lock() {
+        if !self.rust().smoke_test
+            && let Ok(mut cfg) = hub().config.lock()
+        {
             cfg.diagnostics_opt_in = false;
             cfg.diagnostics_prompt_suppressed = true;
             let _ = cfg.save(&GuiConfig::default_path());
@@ -1699,6 +1968,143 @@ impl qobject::AppController {
 
     pub fn reopen_diagnostics_prompt(mut self: Pin<&mut Self>) {
         self.as_mut().set_show_diagnostics_prompt(true);
+    }
+
+    pub fn rescan_strings(mut self: Pin<&mut Self>, min_len: i32, include_exec: bool) {
+        if !*self.has_binary() {
+            return;
+        }
+        let clamped = min_len.clamp(2, 64) as usize;
+        self.as_mut().set_strings_busy(true);
+        self.as_mut().set_strings_min_len(clamped as i32);
+        self.as_mut().set_strings_include_exec(include_exec);
+        self.as_mut()
+            .set_strings_status(QString::from("Scanning strings..."));
+        if let Some(ref worker) = self.rust().worker {
+            let generation = worker.current_generation();
+            worker.send(WorkerCmd::ScanStrings {
+                min_len: clamped,
+                include_executable: include_exec,
+                generation,
+            });
+        }
+    }
+
+    pub fn jump_to_file_offset(self: Pin<&mut Self>, offset_query: QString) {
+        let q = offset_query.to_string();
+        if q.trim().is_empty() {
+            return;
+        }
+        self.hex_goto(QString::from(q.as_str()));
+    }
+
+    pub fn apply_keybind_preset(mut self: Pin<&mut Self>, preset_id: QString) {
+        let preset = KeybindPreset::from_id(&preset_id.to_string());
+        let kb = preset.map();
+        if let Ok(mut g) = hub().keybind_preset.lock() {
+            *g = preset.id().to_string();
+        }
+        if !self.rust().smoke_test
+            && let Ok(mut cfg) = hub().config.lock()
+        {
+            cfg.keybind_preset = preset.id().to_string();
+            let _ = cfg.save(&GuiConfig::default_path());
+        }
+        self.as_mut().set_keybind_preset(QString::from(preset.id()));
+        self.as_mut().set_key_palette(QString::from(kb.palette));
+        self.as_mut().set_key_goto(QString::from(kb.goto));
+        self.as_mut()
+            .set_key_toggle_graph(QString::from(kb.toggle_graph));
+        self.as_mut().set_key_rename(QString::from(kb.rename));
+        self.as_mut().set_key_comment(QString::from(kb.comment));
+        self.as_mut().set_key_xrefs(QString::from(kb.xrefs));
+        self.as_mut().set_key_nav_back(QString::from(kb.nav_back));
+        self.as_mut()
+            .set_key_nav_forward(QString::from(kb.nav_forward));
+        self.as_mut()
+            .set_key_nav_back_single_key(KeybindMap::is_single_key(kb.nav_back));
+        self.as_mut()
+            .set_key_xrefs_single_key(KeybindMap::is_single_key(kb.xrefs));
+        self.as_mut().keybinds_updated();
+        push_console(
+            "info",
+            format!("Keybinding preset switched to {}", preset.display_name()),
+        );
+        self.as_mut().console_updated();
+    }
+
+    pub fn apply_settings(
+        mut self: Pin<&mut Self>,
+        syntax: QString,
+        ir_tier: QString,
+        string_min_len: i32,
+        diag_opt_in: bool,
+        diag_suppressed: bool,
+        diag_endpoint: QString,
+    ) -> bool {
+        let ep_raw = diag_endpoint.to_string();
+        let ep_trimmed = ep_raw.trim();
+        if !ep_trimmed.is_empty() && !ep_trimmed.starts_with("https://") {
+            self.as_mut().set_settings_error(QString::from(
+                "Diagnostics endpoint must start with https:// (or leave empty for local preview).",
+            ));
+            return false;
+        }
+        self.as_mut().set_settings_error(QString::from(""));
+
+        let syn = if syntax.to_string() == "att" {
+            "att"
+        } else {
+            "intel"
+        };
+        let tier = if ir_tier.to_string() == "lir" {
+            "lir"
+        } else {
+            "mir"
+        };
+        let min_len = string_min_len.clamp(2, 64) as usize;
+        let endpoint_opt = if ep_trimmed.is_empty() {
+            None
+        } else {
+            Some(ep_trimmed.to_string())
+        };
+
+        let mut eff_label = "Local preview only (no collector endpoint configured)".to_string();
+        if let Ok(mut cfg) = hub().config.lock() {
+            cfg.syntax_mode = syn.to_string();
+            cfg.default_ir_tier = tier.to_string();
+            cfg.default_string_min_len = min_len;
+            cfg.diagnostics_opt_in = diag_opt_in;
+            cfg.diagnostics_prompt_suppressed = diag_suppressed;
+            cfg.diagnostics_endpoint = endpoint_opt.clone();
+            eff_label = cfg
+                .effective_endpoint()
+                .unwrap_or_else(|| "Local preview only (no collector endpoint configured)".into());
+            if !self.rust().smoke_test {
+                let _ = cfg.save(&GuiConfig::default_path());
+            }
+        }
+
+        self.as_mut().set_default_ir_tier(QString::from(tier));
+        self.as_mut().set_default_string_min_len(min_len as i32);
+        self.as_mut().set_diagnostics_opt_in(diag_opt_in);
+        self.as_mut().set_diagnostics_suppressed(diag_suppressed);
+        self.as_mut()
+            .set_diagnostics_endpoint_value(QString::from(ep_trimmed));
+        self.as_mut()
+            .set_diagnostics_endpoint_label(QString::from(eff_label.as_str()));
+        self.as_mut()
+            .set_diagnostics_status(QString::from(if diag_opt_in {
+                "Opted in (zero-PII calibration stats)"
+            } else {
+                "Off"
+            }));
+
+        self.as_mut().set_syntax(QString::from(syn));
+        self.as_mut().set_ir_tier_mode(QString::from(tier));
+        push_console("ok", "Saved GUI settings");
+        self.as_mut().console_updated();
+        true
     }
 }
 

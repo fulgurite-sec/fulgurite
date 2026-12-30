@@ -30,6 +30,7 @@ ApplicationWindow {
         && !textInputFocused
         && !commandPalette.visible
         && !themeStoreDialog.visible
+        && !settingsDialog.visible
         && !diagnosticsPrompt.visible
         && !gotoPopup.visible
         && !editDialogs.anyOpen
@@ -84,6 +85,21 @@ ApplicationWindow {
             graphNodeModel.syncFromHub()
             graphStubModel.syncFromHub()
         }
+        onOverviewUpdated: {
+            mitigationModel.syncFromHub()
+            regionModel.syncFromHub()
+            headerFieldModel.syncFromHub()
+            anomalyModel.syncFromHub()
+        }
+        onSymbolsUpdated: {
+            symbolsModel.syncFromHub()
+        }
+        onStringsUpdated: {
+            stringsModel.syncFromHub()
+        }
+        onKeybindsUpdated: {
+            commandModel.rebuild("")
+        }
         onCursorSynced: function(vaHex) {
             functionModel.setSelectedVa(app.selectedFunctionHex)
             var dIdx = disasmModel.setCursorVa(vaHex)
@@ -97,6 +113,22 @@ ApplicationWindow {
             graphNodeModel.setCursorVa(vaHex)
         }
         onSmokeTestFinished: {
+            if (app.hasBinary) {
+                if (mitigationModel.rowTotal <= 0 || regionModel.segmentCount <= 0 || headerFieldModel.rowTotal <= 0) {
+                    console.error("Smoke test failed: Overview models did not populate (mitigations="
+                                  + mitigationModel.rowTotal + ", segments=" + regionModel.segmentCount
+                                  + ", headers=" + headerFieldModel.rowTotal + ")")
+                    Qt.exit(1)
+                    return
+                }
+                app.applyKeybindPreset("ida")
+                if (app.keyNavBack !== "Escape" || app.keyPalette !== "Ctrl+Shift+P") {
+                    console.error("Smoke test failed: IDA keybind preset did not apply")
+                    Qt.exit(1)
+                    return
+                }
+                app.applyKeybindPreset("fulgurite")
+            }
             if (graphNodeModel.rowTotal > 0) {
                 if (cfgGraphView.renderedBlockCount !== graphNodeModel.rowTotal || cfgGraphView.firstCardWidth() <= 0) {
                     console.error("Smoke test failed: CFG BasicBlockCard delegates did not instantiate (expected "
@@ -120,41 +152,70 @@ ApplicationWindow {
     ConsoleListModel { id: consoleModel }
     GraphNodeListModel { id: graphNodeModel }
     GraphStubListModel { id: graphStubModel }
+    MitigationListModel { id: mitigationModel }
+    RegionListModel { id: regionModel }
+    HeaderFieldListModel { id: headerFieldModel }
+    AnomalyListModel { id: anomalyModel }
+    SymbolsListModel { id: symbolsModel }
+    StringsListModel { id: stringsModel }
     ThemeListModel { id: themeModel }
     StoreSearchModel { id: storeModel }
     CommandListModel { id: commandModel }
 
-    // Global keyboard shortcuts
+    // Global keyboard shortcuts (driven dynamically by active keybind preset)
     Shortcut {
         sequence: "Ctrl+O"
         onActivated: openBinaryDialog.open()
     }
     Shortcut {
-        sequence: "Ctrl+K"
+        sequence: app.keyPalette
         onActivated: {
             commandModel.rebuild("")
             commandPalette.openPalette()
         }
     }
     Shortcut {
-        sequence: "G"
+        sequence: app.keyGoto
         enabled: root.singleKeyShortcutsEnabled
         onActivated: openGotoDialog()
     }
     Shortcut {
-        sequence: "Space"
+        sequence: app.keyToggleGraph
         enabled: root.singleKeyShortcutsEnabled
         onActivated: setActiveView(root.activeView === "graph" ? "workbench" : "graph")
     }
     Shortcut {
-        sequence: "N"
+        sequence: "Ctrl+1"
+        enabled: app.hasBinary
+        onActivated: setActiveView("workbench")
+    }
+    Shortcut {
+        sequence: "Ctrl+2"
+        enabled: app.hasBinary
+        onActivated: setActiveView("graph")
+    }
+    Shortcut {
+        sequence: "Ctrl+3"
+        enabled: app.hasBinary
+        onActivated: setActiveView("overview")
+    }
+    Shortcut {
+        sequence: app.keyRename
         enabled: root.singleKeyShortcutsEnabled && app.cursorVaHex.length > 0
         onActivated: openRenameAtCursor()
     }
     Shortcut {
-        sequence: ";"
+        sequence: app.keyComment
         enabled: root.singleKeyShortcutsEnabled && app.cursorVaHex.length > 0
         onActivated: openCommentAtCursor()
+    }
+    Shortcut {
+        sequence: app.keyXrefs
+        enabled: app.keyXrefsSingleKey ? root.singleKeyShortcutsEnabled : app.hasBinary
+        onActivated: {
+            setActiveView("workbench")
+            root.showBottomPanel = true
+        }
     }
     Shortcut {
         sequence: "Ctrl+Z"
@@ -172,20 +233,22 @@ ApplicationWindow {
         onActivated: app.saveProject()
     }
     Shortcut {
-        sequence: "Alt+Left"
+        sequence: app.keyNavBack
+        enabled: app.keyNavBackSingleKey ? root.singleKeyShortcutsEnabled : app.hasBinary
         onActivated: app.goBack()
     }
     Shortcut {
-        sequence: "Alt+Right"
+        sequence: app.keyNavForward
+        enabled: app.hasBinary
         onActivated: app.goForward()
     }
     Shortcut {
         sequence: "Ctrl+,"
-        onActivated: themeStoreDialog.open()
+        onActivated: settingsDialog.openSettings()
     }
 
     function setActiveView(viewId) {
-        var next = viewId === "graph" ? "graph" : "workbench"
+        var next = (viewId === "graph" || viewId === "overview") ? viewId : "workbench"
         if (root.activeView === next) return
         root.activeView = next
         app.activateGraphView(next === "graph")
@@ -224,6 +287,18 @@ ApplicationWindow {
             openGotoDialog()
         } else if (actionId === "open_themes") {
             themeStoreDialog.open()
+        } else if (actionId === "open_settings") {
+            settingsDialog.openSettings()
+        } else if (actionId === "set_keybind_preset") {
+            app.applyKeybindPreset(actionArg)
+        } else if (actionId === "set_view") {
+            setActiveView(actionArg)
+        } else if (actionId === "open_strings") {
+            setActiveView("overview")
+            overviewTab.subTab = "strings"
+        } else if (actionId === "open_symbols") {
+            setActiveView("overview")
+            overviewTab.subTab = "symbols"
         } else if (actionId === "import_theme") {
             importThemeDialog.open()
         } else if (actionId === "open_diagnostics") {
@@ -300,6 +375,7 @@ ApplicationWindow {
             }
             onThemeStoreClicked: themeStoreDialog.open()
             onDiagnosticsClicked: app.reopenDiagnosticsPrompt()
+            onSettingsClicked: settingsDialog.openSettings()
         }
 
         Rectangle {
@@ -329,6 +405,7 @@ ApplicationWindow {
                 }
                 onOpenThemes: themeStoreDialog.open()
                 onOpenDiagnostics: app.reopenDiagnosticsPrompt()
+                onOpenSettings: settingsDialog.openSettings()
             }
 
             Rectangle {
@@ -563,6 +640,8 @@ ApplicationWindow {
                                                 model: [
                                                     { id: "hex", label: "Hex View" },
                                                     { id: "stack", label: "Stack Frame" },
+                                                    { id: "strings", label: "Strings (" + stringsModel.totalCount + ")" },
+                                                    { id: "symbols", label: "Symbols (" + symbolsModel.totalCount + ")" },
                                                     { id: "console", label: "Console" }
                                                 ]
                                                 delegate: Rectangle {
@@ -620,6 +699,33 @@ ApplicationWindow {
                                         controller: app
                                         model: stackModel
                                         compact: false
+                                    }
+
+                                    StringsPane {
+                                        visible: root.bottomLeftTab === "strings"
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        theme: themeBridge
+                                        controller: app
+                                        model: stringsModel
+                                        onJumpToString: function(vaHex, _offQuery) {
+                                            root.bottomLeftTab = "hex"
+                                            app.navigateVa(vaHex)
+                                        }
+                                        onJumpToXref: function(xrefVaHex) {
+                                            app.navigateVa(xrefVaHex)
+                                        }
+                                    }
+
+                                    SymbolsPane {
+                                        visible: root.bottomLeftTab === "symbols"
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        theme: themeBridge
+                                        model: symbolsModel
+                                        onJumpToVa: function(vaHex) {
+                                            app.navigateVa(vaHex)
+                                        }
                                     }
 
                                     // Lightweight read-only Console log
@@ -700,6 +806,36 @@ ApplicationWindow {
                             controller: app
                             graphModel: graphNodeModel
                             stubModel: graphStubModel
+                        }
+
+                        OverviewTab {
+                            id: overviewTab
+                            anchors.fill: parent
+                            visible: root.activeView === "overview"
+                            theme: themeBridge
+                            controller: app
+                            mitigationModel: mitigationModel
+                            regionModel: regionModel
+                            headerFieldModel: headerFieldModel
+                            anomalyModel: anomalyModel
+                            symbolsModel: symbolsModel
+                            stringsModel: stringsModel
+                            onJumpToVa: function(vaHex) {
+                                root.setActiveView("workbench")
+                                app.navigateVa(vaHex)
+                            }
+                            onJumpToHexOffset: function(offQuery) {
+                                root.setActiveView("workbench")
+                                root.showBottomPanel = true
+                                root.bottomLeftTab = "hex"
+                                app.jumpToFileOffset(offQuery)
+                            }
+                            onJumpToStringHex: function(vaHex, _offQuery) {
+                                root.setActiveView("workbench")
+                                root.showBottomPanel = true
+                                root.bottomLeftTab = "hex"
+                                app.navigateVa(vaHex)
+                            }
                         }
                     }
 
@@ -905,6 +1041,14 @@ ApplicationWindow {
         installedModel: themeModel
         storeModel: storeModel
         onRequestImportFile: importThemeDialog.open()
+    }
+
+    SettingsDialog {
+        id: settingsDialog
+        theme: themeBridge
+        controller: app
+        onOpenThemeStoreRequested: themeStoreDialog.open()
+        onOpenDiagnosticsPreviewRequested: app.reopenDiagnosticsPrompt()
     }
 
     DiagnosticsPrompt {

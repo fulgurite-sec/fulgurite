@@ -258,6 +258,7 @@ pub mod qobject {
 
 use crate::highlight::{DisasmRowData, IrRowData, render_disasm_html, render_ir_html};
 use crate::hub::{CommandRowData, FunctionRowData, hub};
+use crate::keybinds::KeybindPreset;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
 use fg_theme::openvsx::OpenVsxEntry;
@@ -932,26 +933,88 @@ impl qobject::CommandListModel {
 pub fn build_command_items(query: &str) -> Vec<CommandRowData> {
     let q = query.trim().to_ascii_lowercase();
     let mut out = Vec::new();
+    let preset_id = hub()
+        .keybind_preset
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "fulgurite".to_string());
+    let kb = KeybindPreset::from_id(&preset_id).map();
 
     let builtins: &[(&str, &str, &str, &str, &str)] = &[
         (
             "Open Binary...",
             "Load an ELF or PE executable",
-            "Ctrl+O",
+            kb.open_binary,
             "open_binary",
             "",
         ),
         (
             "Go to Address or Symbol...",
             "Jump to VA, sub_<hex>, or symbol",
-            "G",
+            kb.goto,
             "open_goto",
             "",
         ),
         (
+            "Open Binary Overview & Checksec",
+            "Inspect mitigations, segments, headers, and anomalies",
+            kb.view_overview,
+            "set_view",
+            "overview",
+        ),
+        (
+            "Browse Strings",
+            "Search extracted ASCII and UTF-16 strings with xrefs",
+            "",
+            "open_strings",
+            "",
+        ),
+        (
+            "Browse Symbols / Imports / Exports",
+            "Search dynamic, static, import, and export tables",
+            "",
+            "open_symbols",
+            "",
+        ),
+        (
+            "Open Settings & Keybind Presets...",
+            "Configure keybinding presets, defaults, and diagnostics",
+            kb.settings,
+            "open_settings",
+            "",
+        ),
+        (
+            "Keybinds: Fulgurite",
+            "Switch shortcuts to Fulgurite default preset",
+            "",
+            "set_keybind_preset",
+            "fulgurite",
+        ),
+        (
+            "Keybinds: IDA-like",
+            "Switch shortcuts to IDA-like preset (Esc back, Ctrl+Shift+P)",
+            "",
+            "set_keybind_preset",
+            "ida",
+        ),
+        (
+            "Keybinds: Binja-like",
+            "Switch shortcuts to Binja-like preset (Ctrl+P palette)",
+            "",
+            "set_keybind_preset",
+            "binja",
+        ),
+        (
+            "Keybinds: Ghidra-like",
+            "Switch shortcuts to Ghidra-like preset (L rename, Ctrl+Shift+F xrefs)",
+            "",
+            "set_keybind_preset",
+            "ghidra",
+        ),
+        (
             "Browse Themes & VS Code Store...",
             "24 built-in themes + Open VSX + .vsix import",
-            "Ctrl+,",
+            "",
             "open_themes",
             "",
         ),
@@ -972,7 +1035,7 @@ pub fn build_command_items(query: &str) -> Vec<CommandRowData> {
         (
             "Toggle Workbench / CFG Graph",
             "Switch between Linear Disassembly and interactive CFG Graph",
-            "Space",
+            kb.toggle_graph,
             "toggle_graph_view",
             "",
         ),
@@ -1063,28 +1126,28 @@ pub fn build_command_items(query: &str) -> Vec<CommandRowData> {
         (
             "Navigate Back",
             "Return to previous address in history",
-            "Alt+Left",
+            kb.nav_back,
             "nav_back",
             "",
         ),
         (
             "Navigate Forward",
             "Advance to next address in history",
-            "Alt+Right",
+            kb.nav_forward,
             "nav_forward",
             "",
         ),
         (
             "Rename Symbol at Cursor...",
             "Assign a user name in the FactStore",
-            "N",
+            kb.rename,
             "open_rename",
             "",
         ),
         (
             "Edit Comment at Cursor...",
             "Attach or clear an inline analyst comment",
-            ";",
+            kb.comment,
             "open_comment",
             "",
         ),
@@ -1098,21 +1161,21 @@ pub fn build_command_items(query: &str) -> Vec<CommandRowData> {
         (
             "Undo Last Edit",
             "Revert the most recent rename, comment, or rejection",
-            "Ctrl+Z",
+            kb.undo,
             "undo_edit",
             "",
         ),
         (
             "Redo Edit",
             "Re-apply the most recently undone edit",
-            "Ctrl+Shift+Z",
+            kb.redo,
             "redo_edit",
             "",
         ),
         (
             "Save Project (SQLite + JSONL)",
             "Persist analysis cache and plain-text user edits",
-            "Ctrl+S",
+            kb.save_project,
             "save_project",
             "",
         ),
