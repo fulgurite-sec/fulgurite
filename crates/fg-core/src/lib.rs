@@ -13,6 +13,7 @@ pub mod anomaly;
 pub mod arch;
 pub mod bytes;
 pub mod evidence;
+pub mod hash;
 pub mod perms;
 pub mod span;
 
@@ -21,5 +22,6 @@ pub use anomaly::{Anomaly, Severity};
 pub use arch::{ArchId, Bitness};
 pub use bytes::{ByteView, Endian, OutOfBounds};
 pub use evidence::Evidence;
+pub use hash::Sha256;
 pub use perms::Perms;
 pub use span::{Field, Span};

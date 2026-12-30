@@ -619,6 +619,73 @@ impl<'a> Image<'a> {
     }
 }
 
+/// Projects the currently accepted facts in `store` into a [`Cfg`] in a single
+/// pass without running fixed-point discovery.
+///
+/// Used both after loading a cached [`FactStore`] and after a live user edit
+/// (such as rejecting an `IsFunction` fact) so the CFG stays in sync without
+/// repeating discovery rounds.
+pub fn project(
+    bin: &LoadedBinary,
+    file: &[u8],
+    arch: &dyn Arch,
+    mode: Mode,
+    store: &FactStore,
+) -> Cfg {
+    let image = Image::new(bin, file);
+    let mut cfg = Cfg::default();
+    let empty_dispatch: BTreeMap<Va, Vec<Va>> = BTreeMap::new();
+    let entries = accepted_functions(store);
+    let noret = accepted_no_return(store, &entries);
+    cfg.tables = accepted_tables(store);
+    cfg.functions = entries
+        .keys()
+        .map(|&e| {
+            (
+                e,
+                build(
+                    &image,
+                    arch,
+                    mode,
+                    e,
+                    &entries,
+                    &noret,
+                    &cfg.tables,
+                    &empty_dispatch,
+                ),
+            )
+        })
+        .collect();
+    let dispatch = dispatch_tables(&image, arch, mode, &cfg, &entries, &noret);
+    if !dispatch.is_empty() {
+        let affected: BTreeSet<Va> = cfg
+            .functions
+            .iter()
+            .filter(|(_, f)| f.blocks.values().any(|b| dispatch.contains_key(&b.last)))
+            .map(|(&e, _)| e)
+            .collect();
+        for e in affected {
+            cfg.functions.insert(
+                e,
+                build(
+                    &image,
+                    arch,
+                    mode,
+                    e,
+                    &entries,
+                    &noret,
+                    &cfg.tables,
+                    &dispatch,
+                ),
+            );
+        }
+    }
+    cfg.no_return = noret.keys().copied().collect();
+    cfg.rounds = 1;
+    cfg.fragments = fragments(&cfg, store);
+    cfg
+}
+
 /// Recovers the CFG of every function the store accepts, adding the functions
 /// it discovers to the store, until nothing new is found.
 pub fn recover(
@@ -747,8 +814,14 @@ pub fn recover(
         if new_facts.is_empty() {
             break;
         }
+        let mut changed = false;
         for f in new_facts {
-            store.insert(f)?;
+            if !matches!(store.insert(f)?, fg_facts::Inserted::Unchanged) {
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
         }
     }
     cfg.fragments = fragments(&cfg, store);

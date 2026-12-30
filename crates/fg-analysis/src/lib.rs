@@ -8,6 +8,7 @@
 
 pub mod abi;
 pub mod cfg;
+pub mod graph_layout;
 pub mod ir_pipeline;
 pub mod lift;
 pub mod mir;
@@ -15,5 +16,6 @@ pub mod sccp;
 pub mod seeds;
 pub mod ssa;
 pub mod stack;
+pub mod strings;
 pub mod track;
 pub mod xrefs;

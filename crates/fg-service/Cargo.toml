@@ -18,6 +18,7 @@ fg-ir.workspace = true
 fg-arch-x86.workspace = true
 fg-arch-arm64.workspace = true
 fg-facts.workspace = true
+fg-store.workspace = true
 fg-analysis.workspace = true
 serde.workspace = true
 

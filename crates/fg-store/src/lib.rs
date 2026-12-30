@@ -15,6 +15,13 @@
 //! content hash). Saving replaces a binary's facts in one transaction, so a
 //! crash mid-save leaves the previous version.
 
+pub mod user_layer;
+
+pub use user_layer::{
+    Anchor, UserLayer, UserLayerError, UserRecord, UserRecordKind, default_project_dir,
+    short_byte_hash,
+};
+
 use fg_facts::{Fact, FactId, FactStore, OpSeq, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fmt;
