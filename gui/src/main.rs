@@ -6,6 +6,7 @@
 mod controller;
 mod diagnostics;
 mod facts_model;
+mod file_browser;
 mod graph_model;
 mod hex_model;
 mod highlight;

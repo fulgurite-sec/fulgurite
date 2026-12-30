@@ -50,6 +50,9 @@ pub struct GuiConfig {
     /// Last directory used to open a binary.
     #[serde(default)]
     pub last_open_dir: Option<String>,
+    /// Local-only list of project binary SHA-256 digests opted in to anonymous diagnostics.
+    #[serde(default)]
+    pub diagnostics_opted_in_projects: Vec<String>,
 }
 
 fn default_theme_id() -> String {
@@ -85,6 +88,7 @@ impl Default for GuiConfig {
             default_string_min_len: default_string_min_len(),
             recent_files: Vec::new(),
             last_open_dir: None,
+            diagnostics_opted_in_projects: Vec::new(),
         }
     }
 }
@@ -182,6 +186,31 @@ impl GuiConfig {
             if !dir.is_empty() {
                 self.last_open_dir = Some(dir.into_owned());
             }
+        }
+    }
+
+    /// Returns true if the project identified by `sha256` has opted in to anonymous diagnostics.
+    #[must_use]
+    pub fn is_project_diagnostics_opted_in(&self, sha256: &str) -> bool {
+        let trimmed = sha256.trim();
+        !trimmed.is_empty()
+            && self
+                .diagnostics_opted_in_projects
+                .iter()
+                .any(|s| s == trimmed)
+    }
+
+    /// Persists per-project anonymous diagnostics opt-in for `sha256` (capped at 512 projects).
+    pub fn set_project_diagnostics_opt_in(&mut self, sha256: &str, opt_in: bool) {
+        let trimmed = sha256.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.diagnostics_opted_in_projects.retain(|s| s != trimmed);
+        if opt_in {
+            self.diagnostics_opted_in_projects
+                .insert(0, trimmed.to_string());
+            self.diagnostics_opted_in_projects.truncate(512);
         }
     }
 }
@@ -423,11 +452,23 @@ mod tests {
             default_string_min_len: 6,
             recent_files: vec!["/bin/true".into()],
             last_open_dir: Some("/bin".into()),
+            diagnostics_opted_in_projects: vec!["deadbeef".into()],
         };
         cfg.save(&path).expect("save config");
         let loaded = GuiConfig::load_or_default(&path);
         assert_eq!(loaded, cfg);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_project_diagnostics_opt_in_is_isolated_per_binary() {
+        let mut cfg = GuiConfig::default();
+        assert!(!cfg.is_project_diagnostics_opted_in("aaa"));
+        cfg.set_project_diagnostics_opt_in("aaa", true);
+        assert!(cfg.is_project_diagnostics_opted_in("aaa"));
+        assert!(!cfg.is_project_diagnostics_opted_in("bbb"));
+        cfg.set_project_diagnostics_opt_in("aaa", false);
+        assert!(!cfg.is_project_diagnostics_opted_in("aaa"));
     }
 
     #[test]
