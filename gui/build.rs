@@ -19,6 +19,9 @@ fn main() {
                 "qml/FactsInspector.qml",
                 "qml/StackFrameView.qml",
                 "qml/EditDialogs.qml",
+                "qml/CfgGraphView.qml",
+                "qml/BasicBlockCard.qml",
+                "qml/GraphMinimap.qml",
                 "qml/CommandPalette.qml",
                 "qml/ThemeStoreDialog.qml",
                 "qml/DiagnosticsPrompt.qml",
@@ -32,6 +35,7 @@ fn main() {
         "src/hex_model.rs",
         "src/xrefs_model.rs",
         "src/facts_model.rs",
+        "src/graph_model.rs",
         "src/controller.rs",
     ])
     .build();

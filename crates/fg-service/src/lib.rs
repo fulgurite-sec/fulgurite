@@ -263,6 +263,31 @@ impl Session {
         graph::build(self, entry, mode, syntax, metrics, cancel)
     }
 
+    /// Builds a laid-out CFG graph with optional per-block `(width, height)`
+    /// overrides and optional assembly decoding (used by MIR graph mode).
+    #[allow(clippy::too_many_arguments)]
+    pub fn function_graph_with_block_sizes(
+        &self,
+        entry: Va,
+        mode: graph::LayoutMode,
+        syntax: fg_ir::Syntax,
+        metrics: &graph::GraphMetrics,
+        cancel: &AtomicBool,
+        custom_sizes: Option<&std::collections::BTreeMap<Va, (f32, f32)>>,
+        decode_asm: bool,
+    ) -> Result<graph::FunctionGraph, graph::GraphError> {
+        graph::build_with_block_sizes(
+            self,
+            entry,
+            mode,
+            syntax,
+            metrics,
+            cancel,
+            custom_sizes,
+            decode_asm,
+        )
+    }
+
     /// Binary overview: format headers with spans, segments/sections, checksec,
     /// and loader anomalies.
     pub fn overview(&self) -> overview::OverviewReport {

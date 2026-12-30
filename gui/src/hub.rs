@@ -6,7 +6,9 @@
 
 use crate::diagnostics::{DiagnosticReport, GuiConfig};
 use crate::highlight::{DisasmRowData, IrRowData};
+use fg_service::graph::GraphEdgeKind;
 use fg_service::hex::HexByteState;
+use fg_service::ir::{Flow, TokenKind};
 use fg_theme::openvsx::OpenVsxEntry;
 use fg_theme::{Theme, ThemePalette, ThemeRegistry, default_theme};
 use std::sync::{Mutex, OnceLock};
@@ -123,6 +125,94 @@ pub struct ConsoleRowData {
     pub message: String,
 }
 
+/// One instruction or MIR line inside a laid-out CFG basic block.
+#[derive(Clone, Debug)]
+pub struct GraphLineData {
+    pub va: u64,
+    pub va_hex: String,
+    pub target_va_hex: String,
+    pub styled_html: String,
+    pub raw_tokens: Vec<(TokenKind, String)>,
+    pub flow: Option<Flow>,
+    pub plain_text: String,
+    pub comment: Option<String>,
+    pub ir_row: Option<IrRowData>,
+}
+
+/// One laid-out basic block card in the CFG Graph view.
+#[derive(Clone, Debug)]
+pub struct GraphBlockData {
+    pub id: usize,
+    pub label: String,
+    pub start_va: u64,
+    pub end_va: u64,
+    pub start_hex: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub is_entry: bool,
+    pub no_return_call: bool,
+    pub bad_decode: bool,
+    pub unresolved_indirect: bool,
+    pub hidden_preds: usize,
+    pub hidden_succs: usize,
+    pub lines: Vec<GraphLineData>,
+    pub body_styled_html: String,
+}
+
+/// One routed cubic Bezier CFG edge between two visible blocks.
+#[derive(Clone, Debug)]
+pub struct GraphEdgeData {
+    pub from: usize,
+    pub to: usize,
+    pub kind: GraphEdgeKind,
+    pub p0: (f32, f32),
+    pub c1: (f32, f32),
+    pub c2: (f32, f32),
+    pub p3: (f32, f32),
+}
+
+/// One indirect jump / switch-table stub badge attached to a block.
+#[derive(Clone, Debug)]
+pub struct GraphStubData {
+    pub from_hex: String,
+    pub label: String,
+    pub resolved: bool,
+    pub target_count: usize,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub p0: (f32, f32),
+    pub c1: (f32, f32),
+    pub c2: (f32, f32),
+    pub p3: (f32, f32),
+}
+
+/// Complete laid-out CFG snapshot shared from `GraphWorker` to `GraphNodeListModel`.
+#[derive(Clone, Debug)]
+pub struct GraphSnapshot {
+    pub function_entry: u64,
+    pub function_name: String,
+    /// `"asm"` or `"mir"`.
+    pub content_mode: String,
+    /// `"full"`, `"fast"`, or `"neighborhood"`.
+    pub mode_used: String,
+    pub total_blocks: usize,
+    pub shown_blocks: usize,
+    pub is_large_function: bool,
+    pub neighborhood_hops: usize,
+    pub neighborhood_center_hex: String,
+    pub layout_elapsed_ms: f64,
+    pub bounds_width: f32,
+    pub bounds_height: f32,
+    pub fallback_note: String,
+    pub blocks: Vec<GraphBlockData>,
+    pub edges: Vec<GraphEdgeData>,
+    pub stubs: Vec<GraphStubData>,
+}
+
 /// Shared application snapshot read by QML models on the Qt main thread.
 pub struct AppHub {
     pub config: Mutex<GuiConfig>,
@@ -144,6 +234,7 @@ pub struct AppHub {
     pub fact_slots: Mutex<Vec<FactSlotRowData>>,
     pub stack_slots: Mutex<Vec<StackSlotRowData>>,
     pub console_rows: Mutex<Vec<ConsoleRowData>>,
+    pub graph_snapshot: Mutex<Option<GraphSnapshot>>,
     pub diagnostics_report: Mutex<DiagnosticReport>,
     pub startup_binary: Mutex<Option<String>>,
     pub smoke_test_mode: Mutex<bool>,
@@ -184,6 +275,7 @@ pub fn hub() -> &'static AppHub {
             fact_slots: Mutex::new(Vec::new()),
             stack_slots: Mutex::new(Vec::new()),
             console_rows: Mutex::new(Vec::new()),
+            graph_snapshot: Mutex::new(None),
             diagnostics_report: Mutex::new(DiagnosticReport::empty_preview()),
             startup_binary: Mutex::new(None),
             smoke_test_mode: Mutex::new(false),

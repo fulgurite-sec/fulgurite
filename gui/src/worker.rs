@@ -5,28 +5,34 @@
 //! and live user edits) plus explicit-action Open VSX / diagnostics network worker.
 
 use crate::diagnostics::DiagnosticReport;
-use crate::highlight::{DisasmRowData, IrRowData, parse_ir_rows};
+use crate::highlight::{
+    DisasmRowData, IrRowData, group_ir_rows_by_block, parse_ir_rows, render_graph_asm_line_styled,
+    render_graph_ir_line_styled,
+};
 use crate::http::NativeHttpTransport;
 use crate::hub::{
-    FactSlotRowData, FunctionRowData, HexRowData, HexSelection, StackSlotRowData, XrefRowData,
-    format_bytes,
+    FactSlotRowData, FunctionRowData, GraphBlockData, GraphEdgeData, GraphLineData, GraphSnapshot,
+    GraphStubData, HexRowData, HexSelection, StackSlotRowData, XrefRowData, format_bytes, hub,
 };
 use fg_service::Session;
 use fg_service::core::{Bitness, FileOffset, Va};
 use fg_service::disasm::Options as DisasmOptions;
 use fg_service::edits::SlotFactsView;
 use fg_service::facts::{Bucket, CfaStatus, StackSlotKind, Status};
-use fg_service::ir::{IrOptions, IrStackReport, IrTarget, Syntax, Tier};
+use fg_service::graph::{
+    DEFAULT_NEIGHBORHOOD_HOPS, FunctionGraph, GraphError, GraphMetrics, LayoutMode, LayoutModeKind,
+};
+use fg_service::ir::{Flow, IrOptions, IrStackReport, IrTarget, Syntax, Tier};
 use fg_service::loader::{Format, Mitigation, Verdict as MitVerdict};
 use fg_service::xrefs::{XrefKind, XrefLine, XrefTarget};
 use fg_theme::Theme;
 use fg_theme::openvsx::{OpenVsxEntry, OpenVsxSearchParams, install_from_entry, search};
 use fg_theme::store::default_themes_dir;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -394,11 +400,47 @@ impl IrLruCache {
     }
 }
 
+/// Shared handle to the active `Session` and a monotonic revision counter
+/// (bumped on binary open and live edits) so `GraphWorker` runs layouts in
+/// parallel without blocking `AnalysisWorker`.
+#[derive(Clone)]
+pub struct SharedSessionHandle {
+    session: Arc<Mutex<Option<Arc<Session>>>>,
+    rev: Arc<AtomicU64>,
+}
+
+impl SharedSessionHandle {
+    fn new() -> Self {
+        Self {
+            session: Arc::new(Mutex::new(None)),
+            rev: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn set(&self, sess: Option<Arc<Session>>) {
+        if let Ok(mut g) = self.session.lock() {
+            *g = sess;
+        }
+        self.rev.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn bump_rev(&self) {
+        self.rev.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn get(&self) -> (Option<Arc<Session>>, u64) {
+        let rev = self.rev.load(Ordering::Acquire);
+        let sess = self.session.lock().ok().and_then(|g| g.clone());
+        (sess, rev)
+    }
+}
+
 /// Handle to the background analysis worker thread.
 pub struct AnalysisWorker {
     tx: Sender<WorkerCmd>,
     generation: Arc<AtomicU64>,
     inspect_generation: Arc<AtomicU64>,
+    shared: SharedSessionHandle,
 }
 
 impl AnalysisWorker {
@@ -410,8 +452,10 @@ impl AnalysisWorker {
         let (tx, rx) = mpsc::channel::<WorkerCmd>();
         let generation = Arc::new(AtomicU64::new(0));
         let inspect_generation = Arc::new(AtomicU64::new(0));
+        let shared = SharedSessionHandle::new();
         let gen_ref = Arc::clone(&generation);
         let insp_ref = Arc::clone(&inspect_generation);
+        let shared_ref = shared.clone();
 
         let _ = thread::Builder::new()
             .name("fulg-analysis".into())
@@ -545,6 +589,7 @@ impl AnalysisWorker {
                                                 )
                                             };
                                             session = Some(Arc::clone(&sess));
+                                            shared_ref.set(Some(Arc::clone(&sess)));
                                             if gen_ref.load(Ordering::Acquire) != generation {
                                                 continue;
                                             }
@@ -578,7 +623,8 @@ impl AnalysisWorker {
                                             }
                                         }
                                         Err(e) => {
-                                            session = Some(sess);
+                                            session = Some(Arc::clone(&sess));
+                                            shared_ref.set(Some(sess));
                                             on_event(WorkerEvent::StatusError {
                                                 generation,
                                                 message: format!("Analysis failed: {e}"),
@@ -925,6 +971,7 @@ impl AnalysisWorker {
                             let Some(ref sess) = session else { continue };
                             match sess.rename(Va(va), name.clone()) {
                                 Ok(()) => {
+                                    shared_ref.bump_rev();
                                     ir_cache.clear();
                                     let (rows, ranges) = match build_function_rows(sess) {
                                         Ok((r, rg, _, _, _)) => (Some(r), rg),
@@ -980,6 +1027,7 @@ impl AnalysisWorker {
                             let cleared = text.trim().is_empty();
                             match sess.set_comment(Va(va), text) {
                                 Ok(()) => {
+                                    shared_ref.bump_rev();
                                     let loaded = reload_after_edit(
                                         sess,
                                         &mut ir_cache,
@@ -1020,6 +1068,7 @@ impl AnalysisWorker {
                             let Some(ref sess) = session else { continue };
                             match sess.reject_function(Va(entry)) {
                                 Ok(()) => {
+                                    shared_ref.bump_rev();
                                     ir_cache.clear();
                                     let (rows, ranges) = match build_function_rows(sess) {
                                         Ok((r, rg, _, _, _)) => (r, rg),
@@ -1073,6 +1122,7 @@ impl AnalysisWorker {
                             let Some(ref sess) = session else { continue };
                             match sess.undo() {
                                 Ok(true) => {
+                                    shared_ref.bump_rev();
                                     ir_cache.clear();
                                     let (rows, ranges) = match build_function_rows(sess) {
                                         Ok((r, rg, _, _, _)) => (Some(r), rg),
@@ -1131,6 +1181,7 @@ impl AnalysisWorker {
                             let Some(ref sess) = session else { continue };
                             match sess.redo() {
                                 Ok(true) => {
+                                    shared_ref.bump_rev();
                                     ir_cache.clear();
                                     let (rows, ranges) = match build_function_rows(sess) {
                                         Ok((r, rg, _, _, _)) => (Some(r), rg),
@@ -1213,7 +1264,13 @@ impl AnalysisWorker {
             tx,
             generation,
             inspect_generation,
+            shared,
         }
+    }
+
+    /// Returns a cloneable handle to the active `Session` for parallel workers.
+    pub fn shared_session(&self) -> SharedSessionHandle {
+        self.shared.clone()
     }
 
     /// Bumps and returns a new request generation ID.
@@ -2239,9 +2296,625 @@ fn load_function(
     }
 }
 
+// ============================================================================
+// Dedicated Cancellable CFG Graph Worker
+// ============================================================================
+
+const MAX_GRAPH_MIR_CACHE: usize = 8;
+
+/// Requested layout strategy from the GUI for CFG rendering.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GraphModeRequest {
+    Auto,
+    Neighborhood { center: u64, max_hops: usize },
+    Fast,
+    Full,
+}
+
+/// Content rendered inside CFG basic block cards.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GraphContentMode {
+    Asm,
+    Mir,
+}
+
+/// Commands accepted by the dedicated cancellable CFG graph worker.
+#[derive(Debug)]
+pub enum GraphCmd {
+    BuildGraph {
+        entry: u64,
+        cursor_va: u64,
+        mode: GraphModeRequest,
+        content: GraphContentMode,
+        syntax: Syntax,
+        ir_fold: bool,
+        show_origins: bool,
+        generation: u64,
+        cancel: Arc<AtomicBool>,
+    },
+}
+
+/// Events emitted by the dedicated CFG graph worker.
+#[derive(Debug)]
+pub enum GraphEvent {
+    Ready {
+        generation: u64,
+        snapshot: Box<GraphSnapshot>,
+    },
+    Cancelled {
+        generation: u64,
+    },
+    Error {
+        generation: u64,
+        message: String,
+    },
+}
+
+/// Dedicated background worker for CFG Sugiyama layout with cooperative
+/// `AtomicBool` cancellation so heavy full-graph layouts never block
+/// `AnalysisWorker`.
+pub struct GraphWorker {
+    tx: Sender<GraphCmd>,
+    generation: Arc<AtomicU64>,
+    active_cancel: Arc<Mutex<Arc<AtomicBool>>>,
+}
+
+impl GraphWorker {
+    /// Spawns the dedicated graph layout thread sharing `shared` session state.
+    pub fn spawn<F>(shared: SharedSessionHandle, on_event: F) -> Self
+    where
+        F: Fn(GraphEvent) + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel::<GraphCmd>();
+        let generation = Arc::new(AtomicU64::new(0));
+        let active_cancel = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
+        let gen_ref = Arc::clone(&generation);
+
+        let _ = thread::Builder::new()
+            .name("fulg-graph".into())
+            .spawn(move || {
+                let mut cached_rev: u64 = 0;
+                let mut mir_cache: VecDeque<((u64, bool), Vec<IrRowData>)> =
+                    VecDeque::with_capacity(MAX_GRAPH_MIR_CACHE);
+
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        GraphCmd::BuildGraph {
+                            entry,
+                            cursor_va,
+                            mode,
+                            content,
+                            syntax,
+                            ir_fold,
+                            show_origins,
+                            generation,
+                            cancel,
+                        } => {
+                            if gen_ref.load(Ordering::Acquire) != generation
+                                || cancel.load(Ordering::Relaxed)
+                            {
+                                on_event(GraphEvent::Cancelled { generation });
+                                continue;
+                            }
+                            let (maybe_sess, rev) = shared.get();
+                            let Some(sess) = maybe_sess else {
+                                continue;
+                            };
+                            if rev != cached_rev {
+                                mir_cache.clear();
+                                cached_rev = rev;
+                            }
+
+                            match build_graph_snapshot(
+                                &sess,
+                                &mut mir_cache,
+                                entry,
+                                cursor_va,
+                                mode,
+                                content,
+                                syntax,
+                                ir_fold,
+                                show_origins,
+                                &cancel,
+                            ) {
+                                Ok(snapshot) => {
+                                    if gen_ref.load(Ordering::Acquire) != generation
+                                        || cancel.load(Ordering::Relaxed)
+                                    {
+                                        on_event(GraphEvent::Cancelled { generation });
+                                    } else {
+                                        on_event(GraphEvent::Ready {
+                                            generation,
+                                            snapshot: Box::new(snapshot),
+                                        });
+                                    }
+                                }
+                                Err(GraphError::Cancelled) => {
+                                    on_event(GraphEvent::Cancelled { generation });
+                                }
+                                Err(e) => {
+                                    on_event(GraphEvent::Error {
+                                        generation,
+                                        message: format!("CFG layout failed: {e}"),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+        Self {
+            tx,
+            generation,
+            active_cancel,
+        }
+    }
+
+    /// Returns the latest graph request generation ID.
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Cancels any in-flight layout immediately and advances the generation.
+    pub fn cancel_active(&self) -> u64 {
+        if let Ok(guard) = self.active_cancel.lock() {
+            guard.store(true, Ordering::Relaxed);
+        }
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Cancels any in-flight layout and queues a fresh graph layout request.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request(
+        &self,
+        entry: u64,
+        cursor_va: u64,
+        mode: GraphModeRequest,
+        content: GraphContentMode,
+        syntax: Syntax,
+        ir_fold: bool,
+        show_origins: bool,
+    ) -> u64 {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.active_cancel.lock() {
+            guard.store(true, Ordering::Relaxed);
+            *guard = Arc::clone(&cancel);
+        }
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.tx.send(GraphCmd::BuildGraph {
+            entry,
+            cursor_va,
+            mode,
+            content,
+            syntax,
+            ir_fold,
+            show_origins,
+            generation,
+            cancel,
+        });
+        generation
+    }
+}
+
+fn default_graph_metrics() -> GraphMetrics {
+    GraphMetrics {
+        char_width: 7.0,
+        line_height: 18.0,
+        header_height: 28.0,
+        pad_x: 10.0,
+        pad_y: 6.0,
+        node_gap_x: 44.0,
+        layer_gap_y: 48.0,
+        min_node_width: 260.0,
+        max_node_width: 520.0,
+    }
+}
+
+fn flow_target_hex(flow: Option<Flow>) -> String {
+    match flow {
+        Some(Flow::Call { target } | Flow::Jump { target } | Flow::Branch { target }) => {
+            format!("0x{:x}", target.0)
+        }
+        _ => String::new(),
+    }
+}
+
+fn mir_cached_rows(
+    sess: &Session,
+    cache: &mut VecDeque<((u64, bool), Vec<IrRowData>)>,
+    entry: u64,
+    ir_fold: bool,
+) -> Option<Vec<IrRowData>> {
+    let key = (entry, ir_fold);
+    if let Some(pos) = cache.iter().position(|(k, _)| *k == key)
+        && let Some(item) = cache.remove(pos)
+    {
+        let rows = item.1.clone();
+        cache.push_front(item);
+        return Some(rows);
+    }
+    let opts = IrOptions {
+        tier: Tier::Mir,
+        ssa: Some(true),
+        fold_expressions: ir_fold,
+        show_origins: true,
+        explain: false,
+        include_stack: false,
+        ..IrOptions::default()
+    };
+    let report = sess.ir(&IrTarget::Address(Va(entry)), &opts).ok()?;
+    let fn_rep = report.functions.first()?;
+    let rows = parse_ir_rows(fn_rep);
+    if cache.len() >= MAX_GRAPH_MIR_CACHE {
+        cache.pop_back();
+    }
+    cache.push_front((key, rows.clone()));
+    Some(rows)
+}
+
+fn measure_mir_block_size(lines: &[IrRowData], show_origins: bool, m: &GraphMetrics) -> (f32, f32) {
+    let max_chars = lines
+        .iter()
+        .map(|r| {
+            let extra = if show_origins && !r.origin_badge.is_empty() {
+                r.origin_badge.len() + 2
+            } else {
+                0
+            };
+            r.code_text.len() + extra
+        })
+        .max()
+        .unwrap_or(24);
+    let w =
+        (max_chars as f32 * m.char_width + m.pad_x * 2.0).clamp(m.min_node_width, m.max_node_width);
+    let h = m.header_height + m.pad_y * 2.0 + (lines.len().max(1) as f32) * m.line_height;
+    (w, h)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_graph_snapshot(
+    sess: &Session,
+    mir_cache: &mut VecDeque<((u64, bool), Vec<IrRowData>)>,
+    entry: u64,
+    cursor_va: u64,
+    mode: GraphModeRequest,
+    content: GraphContentMode,
+    syntax: Syntax,
+    ir_fold: bool,
+    show_origins: bool,
+    cancel: &AtomicBool,
+) -> Result<GraphSnapshot, GraphError> {
+    let t0 = Instant::now();
+    let metrics = default_graph_metrics();
+    let (layout_mode, req_hops, req_center) = match mode {
+        GraphModeRequest::Auto => (LayoutMode::Auto, DEFAULT_NEIGHBORHOOD_HOPS, entry),
+        GraphModeRequest::Neighborhood { center, max_hops } => {
+            let hops = max_hops.clamp(1, 4);
+            let c = if center != 0 { center } else { entry };
+            (
+                LayoutMode::Neighborhood {
+                    center: Va(c),
+                    max_hops: hops,
+                },
+                hops,
+                c,
+            )
+        }
+        GraphModeRequest::Fast => (LayoutMode::Fast, DEFAULT_NEIGHBORHOOD_HOPS, entry),
+        GraphModeRequest::Full => (LayoutMode::Full, DEFAULT_NEIGHBORHOOD_HOPS, entry),
+    };
+
+    let mut effective_content = content;
+    let mut fallback_note = String::new();
+    let mut mir_by_block: BTreeMap<u64, Vec<IrRowData>> = BTreeMap::new();
+
+    let fg: FunctionGraph = if content == GraphContentMode::Mir {
+        if let Some(ir_rows) = mir_cached_rows(sess, mir_cache, entry, ir_fold) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(GraphError::Cancelled);
+            }
+            // First obtain block ranges via a lightweight no-decode pass only if needed,
+            // or extract directly from a Fast-free skeleton. Calling `function_graph_with_block_sizes`
+            // with `decode_asm = false` and `None` gives exact visible block ranges cleanly,
+            // then we group MIR rows and lay out once with exact MIR card sizes.
+            let probe = sess.function_graph_with_block_sizes(
+                Va(entry),
+                layout_mode,
+                syntax,
+                &metrics,
+                cancel,
+                None,
+                false,
+            )?;
+            let mut ranges: Vec<(u64, u64)> =
+                probe.blocks.iter().map(|b| (b.start.0, b.end.0)).collect();
+            ranges.sort_by_key(|&(s, _)| s);
+            mir_by_block = group_ir_rows_by_block(&ir_rows, &ranges);
+
+            let mut custom_sizes: BTreeMap<Va, (f32, f32)> = BTreeMap::new();
+            for &(start, _) in &ranges {
+                let dims = mir_by_block
+                    .get(&start)
+                    .map(|rows| measure_mir_block_size(rows, show_origins, &metrics))
+                    .unwrap_or((
+                        metrics.min_node_width,
+                        metrics.header_height + metrics.pad_y * 2.0 + metrics.line_height,
+                    ));
+                custom_sizes.insert(Va(start), dims);
+            }
+            sess.function_graph_with_block_sizes(
+                Va(entry),
+                layout_mode,
+                syntax,
+                &metrics,
+                cancel,
+                Some(&custom_sizes),
+                false,
+            )?
+        } else {
+            effective_content = GraphContentMode::Asm;
+            fallback_note = "MIR unavailable for this function — showing Assembly".into();
+            sess.function_graph(Va(entry), layout_mode, syntax, &metrics, cancel)?
+        }
+    } else {
+        sess.function_graph(Va(entry), layout_mode, syntax, &metrics, cancel)?
+    };
+
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let palette = hub()
+        .palette
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| fg_theme::default_theme().palette);
+
+    let mut blocks = Vec::with_capacity(fg.blocks.len());
+    for blk in &fg.blocks {
+        let mut lines = Vec::new();
+        let mut html_parts = Vec::new();
+
+        if effective_content == GraphContentMode::Mir {
+            if let Some(ir_lines) = mir_by_block.get(&blk.start.0)
+                && !ir_lines.is_empty()
+            {
+                for row in ir_lines {
+                    let va = row.primary_va.unwrap_or(blk.start.0);
+                    let styled = render_graph_ir_line_styled(row, &palette, show_origins);
+                    html_parts.push(styled.clone());
+                    lines.push(GraphLineData {
+                        va,
+                        va_hex: format!("0x{va:x}"),
+                        target_va_hex: String::new(),
+                        styled_html: styled,
+                        raw_tokens: Vec::new(),
+                        flow: None,
+                        plain_text: row.code_text.clone(),
+                        comment: None,
+                        ir_row: Some(row.clone()),
+                    });
+                }
+            } else {
+                let placeholder = format!(
+                    "<i><font color=\"{}\">; (folded / empty MIR block)</font></i>",
+                    palette.text_muted.to_hex_rgb()
+                );
+                html_parts.push(placeholder.clone());
+                lines.push(GraphLineData {
+                    va: blk.start.0,
+                    va_hex: format!("0x{:x}", blk.start.0),
+                    target_va_hex: String::new(),
+                    styled_html: placeholder,
+                    raw_tokens: Vec::new(),
+                    flow: None,
+                    plain_text: "; (folded / empty MIR block)".into(),
+                    comment: None,
+                    ir_row: None,
+                });
+            }
+        } else {
+            for line in &blk.lines {
+                let raw_tokens: Vec<_> = line
+                    .tokens
+                    .iter()
+                    .map(|t| (t.kind, t.text.clone()))
+                    .collect();
+                let styled = render_graph_asm_line_styled(
+                    line.va.0,
+                    &raw_tokens,
+                    line.flow,
+                    &line.text,
+                    line.comment.as_deref(),
+                    &palette,
+                );
+                html_parts.push(styled.clone());
+                lines.push(GraphLineData {
+                    va: line.va.0,
+                    va_hex: format!("0x{:x}", line.va.0),
+                    target_va_hex: flow_target_hex(line.flow),
+                    styled_html: styled,
+                    raw_tokens,
+                    flow: line.flow,
+                    plain_text: line.text.clone(),
+                    comment: line.comment.clone(),
+                    ir_row: None,
+                });
+            }
+        }
+
+        let label = format!("bb{}", blk.id);
+        blocks.push(GraphBlockData {
+            id: blk.id,
+            label,
+            start_va: blk.start.0,
+            end_va: blk.end.0,
+            start_hex: format!("0x{:x}", blk.start.0),
+            x: blk.x,
+            y: blk.y,
+            width: blk.width,
+            height: blk.height,
+            is_entry: blk.is_entry,
+            no_return_call: blk.no_return_call,
+            bad_decode: blk.bad_decode,
+            unresolved_indirect: blk.unresolved_indirect,
+            hidden_preds: blk.hidden_preds,
+            hidden_succs: blk.hidden_succs,
+            lines,
+            body_styled_html: html_parts.join("<br>"),
+        });
+    }
+
+    let edges = fg
+        .layout
+        .edges
+        .iter()
+        .map(|e| GraphEdgeData {
+            from: e.from,
+            to: e.to,
+            kind: e.kind,
+            p0: (e.p0.x, e.p0.y),
+            c1: (e.c1.x, e.c1.y),
+            c2: (e.c2.x, e.c2.y),
+            p3: (e.p3.x, e.p3.y),
+        })
+        .collect();
+
+    let stubs = fg
+        .layout
+        .indirect_stubs
+        .iter()
+        .map(|s| {
+            let label = if s.resolved {
+                format!(
+                    "switch table · {} resolved target{}",
+                    s.target_count,
+                    if s.target_count == 1 { "" } else { "s" }
+                )
+            } else {
+                "indirect jump · unresolved target".into()
+            };
+            GraphStubData {
+                from_hex: format!("0x{:x}", s.from_va.0),
+                label,
+                resolved: s.resolved,
+                target_count: s.target_count,
+                x: s.x,
+                y: s.y,
+                width: s.width,
+                height: s.height,
+                p0: (s.p0.x, s.p0.y),
+                c1: (s.c1.x, s.c1.y),
+                c2: (s.c2.x, s.c2.y),
+                p3: (s.p3.x, s.p3.y),
+            }
+        })
+        .collect();
+
+    let mode_used = match fg.layout.mode_used {
+        LayoutModeKind::Full => "full",
+        LayoutModeKind::Fast => "fast",
+        LayoutModeKind::Neighborhood => "neighborhood",
+    }
+    .to_string();
+
+    let content_mode = match effective_content {
+        GraphContentMode::Asm => "asm",
+        GraphContentMode::Mir => "mir",
+    }
+    .to_string();
+
+    let center_va = if req_center != 0 {
+        req_center
+    } else if cursor_va != 0 {
+        cursor_va
+    } else {
+        entry
+    };
+
+    Ok(GraphSnapshot {
+        function_entry: entry,
+        function_name: fg.name.unwrap_or_else(|| format!("sub_{entry:x}")),
+        content_mode,
+        mode_used,
+        total_blocks: fg.layout.total_blocks,
+        shown_blocks: fg.layout.shown_blocks,
+        is_large_function: fg.layout.is_large_function,
+        neighborhood_hops: req_hops,
+        neighborhood_center_hex: format!("0x{center_va:x}"),
+        layout_elapsed_ms: elapsed_ms,
+        bounds_width: fg.layout.bounds_width,
+        bounds_height: fg.layout.bounds_height,
+        fallback_note,
+        blocks,
+        edges,
+        stubs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_snapshot_builds_asm_mir_and_honors_cancel() {
+        let path = std::path::Path::new("/bin/true");
+        if !path.exists() {
+            return;
+        }
+        let sess = Session::open(path).expect("open /bin/true");
+        let (rows, _, _, _, _) = build_function_rows(&sess).expect("recover functions");
+        assert!(!rows.is_empty());
+        let entry = rows[0].entry;
+        let mut mir_cache = VecDeque::new();
+        let cancel = AtomicBool::new(false);
+
+        let asm_snap = build_graph_snapshot(
+            &sess,
+            &mut mir_cache,
+            entry,
+            entry,
+            GraphModeRequest::Auto,
+            GraphContentMode::Asm,
+            Syntax::Intel,
+            false,
+            false,
+            &cancel,
+        )
+        .expect("build asm graph");
+        assert_eq!(asm_snap.content_mode, "asm");
+        assert!(!asm_snap.blocks.is_empty());
+        assert!(asm_snap.bounds_width > 0.0);
+        assert!(asm_snap.bounds_height > 0.0);
+
+        let mir_snap = build_graph_snapshot(
+            &sess,
+            &mut mir_cache,
+            entry,
+            entry,
+            GraphModeRequest::Auto,
+            GraphContentMode::Mir,
+            Syntax::Intel,
+            false,
+            false,
+            &cancel,
+        )
+        .expect("build mir graph");
+        assert!(!mir_snap.blocks.is_empty());
+
+        cancel.store(true, Ordering::Relaxed);
+        let cancelled = build_graph_snapshot(
+            &sess,
+            &mut mir_cache,
+            entry,
+            entry,
+            GraphModeRequest::Full,
+            GraphContentMode::Asm,
+            Syntax::Intel,
+            false,
+            false,
+            &cancel,
+        );
+        assert!(matches!(cancelled, Err(GraphError::Cancelled)));
+    }
 
     #[test]
     fn cursor_inspection_and_live_edit_roundtrip_on_system_binary() {
