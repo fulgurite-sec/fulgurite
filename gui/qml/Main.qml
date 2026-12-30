@@ -162,10 +162,78 @@ ApplicationWindow {
     StoreSearchModel { id: storeModel }
     CommandListModel { id: commandModel }
 
+    // Hidden TextEdit used strictly to copy text to system clipboard cleanly
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+    }
+
+    function copyToClipboard(text, label) {
+        if (!text || text.length === 0) return
+        clipboardHelper.text = text
+        clipboardHelper.selectAll()
+        clipboardHelper.copy()
+        app.notifyCopied(label || "")
+    }
+
+    function openBinaryPicker() {
+        if (app.lastOpenFolderUrl.length > 0) {
+            openBinaryDialog.currentFolder = app.lastOpenFolderUrl
+        }
+        openBinaryDialog.open()
+    }
+
+    function parsedRecentFiles() {
+        try {
+            var arr = JSON.parse(app.recentFilesJson)
+            return Array.isArray(arr) ? arr : []
+        } catch (e) {
+            return []
+        }
+    }
+
+    function isThemeUrl(urlStr) {
+        var lower = urlStr.toLowerCase()
+        return lower.endsWith(".vsix") || lower.endsWith(".json") || lower.endsWith(".jsonc")
+    }
+
     // Global keyboard shortcuts (driven dynamically by active keybind preset)
     Shortcut {
         sequence: "Ctrl+O"
-        onActivated: openBinaryDialog.open()
+        onActivated: root.openBinaryPicker()
+    }
+    Shortcut {
+        sequence: "Ctrl+C"
+        enabled: app.hasBinary && !root.textInputFocused
+        onActivated: {
+            var txt = disasmModel.selectedCopyText()
+            if (txt.length > 0) {
+                root.copyToClipboard(txt, app.cursorVaHex)
+            } else if (app.cursorVaHex.length > 0) {
+                root.copyToClipboard(app.cursorVaHex, app.cursorVaHex)
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+F"
+        enabled: app.hasBinary && root.activeView === "workbench"
+        onActivated: disasmPane.openFind()
+    }
+    Shortcut {
+        sequence: "Up"
+        enabled: root.singleKeyShortcutsEnabled && root.activeView === "workbench"
+        onActivated: {
+            var prevVa = disasmModel.stepCursorVa(-1)
+            if (prevVa.length > 0) app.syncCursor(prevVa)
+        }
+    }
+    Shortcut {
+        sequence: "Down"
+        enabled: root.singleKeyShortcutsEnabled && root.activeView === "workbench"
+        onActivated: {
+            var nextVa = disasmModel.stepCursorVa(1)
+            if (nextVa.length > 0) app.syncCursor(nextVa)
+        }
     }
     Shortcut {
         sequence: app.keyPalette
@@ -282,7 +350,7 @@ ApplicationWindow {
 
     function executeCommandAction(actionId, actionArg) {
         if (actionId === "open_binary") {
-            openBinaryDialog.open()
+            root.openBinaryPicker()
         } else if (actionId === "open_goto") {
             openGotoDialog()
         } else if (actionId === "open_themes") {
@@ -368,7 +436,7 @@ ApplicationWindow {
             controller: app
             activeView: root.activeView
             onViewSelected: function(viewId) { root.setActiveView(viewId) }
-            onOpenBinaryClicked: openBinaryDialog.open()
+            onOpenBinaryClicked: root.openBinaryPicker()
             onCommandPaletteClicked: {
                 commandModel.rebuild("")
                 commandPalette.openPalette()
@@ -382,6 +450,76 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
             color: themeBridge.borderSubtle
+        }
+
+        // Dismissible error banner for failed opens / analysis errors
+        Rectangle {
+            visible: app.errorBanner.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: errBannerRow.implicitHeight + 14
+            color: Qt.rgba(0.55, 0.14, 0.16, 0.22)
+
+            RowLayout {
+                id: errBannerRow
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 10
+                spacing: 10
+
+                Rectangle {
+                    width: 44
+                    height: 18
+                    radius: 3
+                    color: themeBridge.confLow
+                    Text {
+                        anchors.centerIn: parent
+                        text: "ERROR"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 9
+                        font.weight: Font.Bold
+                        color: "#ffffff"
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: app.errorBanner
+                    wrapMode: Text.WordWrap
+                    font.family: Theme.fontUi
+                    font.pixelSize: 12
+                    color: themeBridge.textPrimary
+                }
+
+                Rectangle {
+                    width: 24
+                    height: 22
+                    radius: 3
+                    color: errCloseMa.containsMouse ? themeBridge.bgHover : "transparent"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "×"
+                        font.family: Theme.fontUi
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                        color: themeBridge.textSecondary
+                    }
+                    MouseArea {
+                        id: errCloseMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: app.dismissErrorBanner()
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: themeBridge.confLow
+            }
         }
 
         RowLayout {
@@ -427,7 +565,7 @@ ApplicationWindow {
                     ColumnLayout {
                         anchors.centerIn: parent
                         spacing: 14
-                        width: 440
+                        width: 520
 
                         Rectangle {
                             Layout.alignment: Qt.AlignHCenter
@@ -461,7 +599,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
-                            text: "Open an ELF or PE binary to inspect recovered functions, synchronized disassembly, SSA LIR/MIR, hex bytes, cross-references, and FactStore evidence."
+                            text: "Open an ELF or PE binary to inspect recovered functions, synchronized disassembly, SSA LIR/MIR, hex bytes, cross-references, GPU CFG graphs, and FactStore evidence."
                             font.family: Theme.fontUi
                             font.pixelSize: 13
                             color: themeBridge.textSecondary
@@ -469,12 +607,12 @@ ApplicationWindow {
 
                         RowLayout {
                             Layout.alignment: Qt.AlignHCenter
-                            Layout.topMargin: 6
+                            Layout.topMargin: 4
                             spacing: 10
 
                             Button {
                                 text: "Open Binary (Ctrl+O)"
-                                onClicked: openBinaryDialog.open()
+                                onClicked: root.openBinaryPicker()
                                 background: Rectangle {
                                     color: parent.hovered ? Qt.lighter(themeBridge.accent, 1.08) : themeBridge.accent
                                     radius: Theme.radiusMd
@@ -514,6 +652,172 @@ ApplicationWindow {
                                     rightPadding: 14
                                     topPadding: 8
                                     bottomPadding: 8
+                                }
+                            }
+
+                            Button {
+                                text: "Settings (Ctrl+,)"
+                                onClicked: settingsDialog.openSettings()
+                                background: Rectangle {
+                                    color: parent.hovered ? themeBridge.bgHover : themeBridge.bgElevated
+                                    border.color: themeBridge.borderStrong
+                                    border.width: 1
+                                    radius: Theme.radiusMd
+                                }
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: themeBridge.textPrimary
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: 12
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    leftPadding: 14
+                                    rightPadding: 14
+                                    topPadding: 8
+                                    bottomPadding: 8
+                                }
+                            }
+                        }
+
+                        // Drop-zone hint card
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            height: 40
+                            radius: Theme.radiusMd
+                            color: themeBridge.bgSurface
+                            border.color: themeBridge.borderSubtle
+                            border.width: 1
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "Drag & drop an ELF or PE binary (or a VS Code .vsix theme) anywhere in this window"
+                                font.family: Theme.fontUi
+                                font.pixelSize: 11
+                                color: themeBridge.textMuted
+                            }
+                        }
+
+                        // Recent Binaries section
+                        Rectangle {
+                            id: recentBox
+                            property var items: root.parsedRecentFiles()
+                            visible: items.length > 0
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Layout.preferredHeight: Math.min(240, 32 + items.length * 34 + 8)
+                            radius: Theme.radiusMd
+                            color: themeBridge.bgSurface
+                            border.color: themeBridge.borderSubtle
+                            border.width: 1
+
+                            Connections {
+                                target: app
+                                function onRecentFilesJsonChanged() {
+                                    recentBox.items = root.parsedRecentFiles()
+                                }
+                            }
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                spacing: 0
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 30
+                                    color: themeBridge.bgElevated
+                                    radius: Theme.radiusMd
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 10
+
+                                        Text {
+                                            text: "Recent Binaries"
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: 11
+                                            font.weight: Font.DemiBold
+                                            color: themeBridge.textSecondary
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        Text {
+                                            text: "Clear"
+                                            font.family: Theme.fontUi
+                                            font.pixelSize: 11
+                                            color: clrMa.containsMouse ? themeBridge.accent : themeBridge.textMuted
+                                            MouseArea {
+                                                id: clrMa
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: app.clearRecentFiles()
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ListView {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    clip: true
+                                    model: recentBox.items
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    delegate: Rectangle {
+                                        id: recRow
+                                        required property var modelData
+                                        width: ListView.view.width
+                                        height: 34
+                                        color: recMa.containsMouse ? themeBridge.bgHover : "transparent"
+
+                                        MouseArea {
+                                            id: recMa
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: app.openBinary(recRow.modelData.path)
+                                        }
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 12
+                                            anchors.rightMargin: 10
+                                            spacing: 10
+
+                                            Text {
+                                                text: recRow.modelData.name
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 12
+                                                font.weight: Font.DemiBold
+                                                color: themeBridge.textPrimary
+                                            }
+
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: recRow.modelData.path
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 10
+                                                color: themeBridge.textMuted
+                                                elide: Text.ElideMiddle
+                                            }
+
+                                            Text {
+                                                text: "×"
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: 13
+                                                color: rmMa.containsMouse ? themeBridge.confLow : themeBridge.textMuted
+                                                MouseArea {
+                                                    id: rmMa
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: app.removeRecentFile(recRow.modelData.path)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -590,6 +894,9 @@ ApplicationWindow {
                                 onRequestComment: function(vaHex) {
                                     editDialogs.openComment(vaHex, app.provCurrentComment)
                                 }
+                                onCopyRequested: function(text, label) {
+                                    root.copyToClipboard(text, label)
+                                }
                             }
 
                             IrPane {
@@ -599,6 +906,9 @@ ApplicationWindow {
                                 theme: themeBridge
                                 controller: app
                                 model: irModel
+                                onCopyRequested: function(text, label) {
+                                    root.copyToClipboard(text, label)
+                                }
                             }
                         }
 
@@ -689,6 +999,9 @@ ApplicationWindow {
                                         theme: themeBridge
                                         controller: app
                                         model: hexModel
+                                        onCopyRequested: function(text, label) {
+                                            root.copyToClipboard(text, label)
+                                        }
                                     }
 
                                     StackFrameView {
@@ -1055,5 +1368,78 @@ ApplicationWindow {
         id: diagnosticsPrompt
         theme: themeBridge
         controller: app
+    }
+
+    // Window-wide drag-and-drop for ELF/PE binaries and VS Code .vsix/.json themes
+    DropArea {
+        id: windowDropArea
+        anchors.fill: parent
+        z: 900
+        keys: ["text/uri-list"]
+
+        property bool draggingTheme: false
+
+        onEntered: function(drag) {
+            if (drag.hasUrls && drag.urls.length > 0) {
+                windowDropArea.draggingTheme = root.isThemeUrl(drag.urls[0].toString())
+                drag.accept(Qt.CopyAction)
+            } else {
+                drag.accepted = false
+            }
+        }
+
+        onDropped: function(drop) {
+            if (drop.hasUrls && drop.urls.length > 0) {
+                var urlStr = drop.urls[0].toString()
+                if (root.isThemeUrl(urlStr)) {
+                    themeBridge.importLocalFile(urlStr)
+                } else {
+                    app.openBinary(urlStr)
+                }
+                drop.accept(Qt.CopyAction)
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            visible: windowDropArea.containsDrag
+            color: Qt.rgba(0.05, 0.06, 0.09, 0.72)
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 420
+                height: 112
+                radius: Theme.radiusLg
+                color: themeBridge.bgElevated
+                border.color: themeBridge.accent
+                border.width: 2
+
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    spacing: 6
+
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: windowDropArea.draggingTheme
+                              ? "Drop VS Code Theme to Import"
+                              : "Drop ELF or PE Binary to Open"
+                        font.family: Theme.fontUi
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        color: themeBridge.textPrimary
+                    }
+
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: windowDropArea.draggingTheme
+                              ? "Supports .vsix archives and .json / .jsonc palettes"
+                              : "Supports x86, x86-64, and AArch64 ELF & PE binaries"
+                        font.family: Theme.fontUi
+                        font.pixelSize: 11
+                        color: themeBridge.textSecondary
+                    }
+                }
+            }
+        }
     }
 }

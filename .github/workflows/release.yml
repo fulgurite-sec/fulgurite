@@ -9,10 +9,9 @@ name: release
 # without creating a GitHub release or minting a Zenodo DOI).
 #
 # Starting with v0.3.0, public releases ship self-contained `fulg-gui` desktop
-# bundles (Linux x86-64/ARM64, macOS Apple silicon/Intel, Windows x86-64) with
-# the frozen v0.2.0 `fulg` CLI included inside each GUI archive. Standalone CLI
-# release archives are retired; further CLI/headless improvements are gated
-# behind a subscription model.
+# bundles (Linux x86-64/ARM64, macOS Apple silicon/Intel, Windows x86-64). The
+# CLI and headless automation track (`fulgurite-cli`) is licensed separately via
+# subscription.
 on:
   push:
     tags: ["v*.*.*"]
@@ -80,8 +79,6 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
       - name: Linux system dependencies
         if: runner.os == 'Linux'
         run: |
@@ -118,11 +115,6 @@ jobs:
             export QMAKE="$QT_ROOT_DIR/bin/qmake"
           fi
           cargo build --release --locked --manifest-path gui/Cargo.toml --target "$TARGET"
-      - name: Build frozen v0.2.0 fulg CLI
-        shell: bash
-        run: |
-          git worktree add ../fulg-v020 v0.2.0
-          cargo build --release --locked --manifest-path ../fulg-v020/Cargo.toml -p fg-cli --target "$TARGET"
       - name: Bundle and verify (Linux)
         if: runner.os == 'Linux'
         shell: bash
@@ -131,15 +123,11 @@ jobs:
           name="fulgurite-$VERSION-$TARGET"
           mkdir -p "dist/$name"
           cp "gui/target/$TARGET/release/fulg-gui" "dist/$name/"
-          cp "../fulg-v020/target/$TARGET/release/fulg" "dist/$name/"
           cp LICENSE NOTICE README.md "dist/$name/"
           bash tools/release/bundle-linux-gui.sh "$QT_ROOT_DIR" "dist/$name"
           gui_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "dist/$name/fulg-gui" --version)"
           echo "$gui_ver"
           [ "$gui_ver" = "fulg-gui $base" ]
-          cli_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "dist/$name/fulg" --version)"
-          echo "$cli_ver"
-          [ "$cli_ver" = "fulg 0.2.0" ]
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" QT_QPA_PLATFORM=offscreen \
             "dist/$name/fulg-gui" --smoke-test /bin/true
           cd dist || exit 1
@@ -185,14 +173,10 @@ jobs:
             cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" "$app/Contents/PlugIns/platforms/"
           fi
           "$QT_ROOT_DIR/bin/macdeployqt" "$app" -qmldir=gui/qml -no-strip
-          cp "../fulg-v020/target/$TARGET/release/fulg" "dist/$name/fulg"
           cp LICENSE NOTICE README.md "dist/$name/"
           gui_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$app/Contents/MacOS/fulg-gui" --version)"
           echo "$gui_ver"
           [ "$gui_ver" = "fulg-gui $base" ]
-          cli_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "dist/$name/fulg" --version)"
-          echo "$cli_ver"
-          [ "$cli_ver" = "fulg 0.2.0" ]
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" QT_QPA_PLATFORM=offscreen \
             "$app/Contents/MacOS/fulg-gui" --smoke-test
           cd dist || exit 1
@@ -207,7 +191,6 @@ jobs:
           name="fulgurite-$VERSION-$TARGET"
           mkdir -p "dist/$name"
           cp "gui/target/$TARGET/release/fulg-gui.exe" "dist/$name/"
-          cp "../fulg-v020/target/$TARGET/release/fulg.exe" "dist/$name/"
           cp LICENSE NOTICE README.md "dist/$name/"
           "$QT_ROOT_DIR/bin/windeployqt.exe" --release --qmldir gui/qml \
             --no-translations --no-compiler-runtime "dist/$name/fulg-gui.exe"
@@ -220,12 +203,9 @@ jobs:
           gui_ver="$(env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH PATH="$clean_path" "dist/$name/fulg-gui.exe" --version | tr -d '\r')"
           echo "$gui_ver"
           [ "$gui_ver" = "fulg-gui $base" ]
-          cli_ver="$(env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH PATH="$clean_path" "dist/$name/fulg.exe" --version | tr -d '\r')"
-          echo "$cli_ver"
-          [ "$cli_ver" = "fulg 0.2.0" ]
           env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH \
             PATH="$clean_path" QT_QPA_PLATFORM=offscreen \
-            "dist/$name/fulg-gui.exe" --smoke-test "dist/$name/fulg.exe"
+            "dist/$name/fulg-gui.exe" --smoke-test "dist/$name/fulg-gui.exe"
           cd dist || exit 1
           7z a -tzip "$name.zip" "$name" >/dev/null
           rm -r "$name"

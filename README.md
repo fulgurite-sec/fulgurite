@@ -78,13 +78,11 @@ Download the desktop archive for your system from the
 | Windows x86-64 | `fulgurite-0.3.0-x86_64-pc-windows-msvc.zip` |
 
 Each archive holds **`fulg-gui`** (`Fulgurite.app` on macOS, `fulg-gui.exe` on Windows)
-with a bundled Qt 6.8 runtime, the frozen **v0.2.0 `fulg` CLI** (`fulg.exe` on Windows),
-`LICENSE`, `NOTICE`, and this `README`.
+with a bundled Qt 6.8 runtime, `LICENSE`, `NOTICE`, and this `README`.
 
-**CLI availability starting in v0.3.0:** standalone `fulg` CLI release builds are hidden
-from public releases. Users with a GUI installation may use the bundled `v0.2.0` `fulg`
-CLI; further CLI and headless automation improvements beyond `v0.2.0` are gated behind a
-subscription model.
+**CLI & headless automation:** starting with `v0.3.0`, the CLI and headless automation
+track (`fulgurite-cli`) moves completely to a subscription-licensed edition. Public
+releases ship the desktop GUI (`fulg-gui`).
 
 **Verify it.** Every archive has a SHA-256 in `SHA256SUMS`, a cosign signature bundle
 (`.sigstore.json`) made by the release workflow, and a GitHub build-provenance
@@ -101,7 +99,7 @@ gh attestation verify FILE --repo fulgurite-sec/fulgurite
 **Not signed for the operating system.** The macOS binaries are not notarized and the
 Windows binaries have no Authenticode signature, so Gatekeeper and SmartScreen warn the
 first time. On macOS, after verifying the archive, clear the quarantine flag with
-`xattr -dr com.apple.quarantine Fulgurite.app fulg`. On Windows, choose "More info",
+`xattr -dr com.apple.quarantine Fulgurite.app`. On Windows, choose "More info",
 then "Run anyway".
 
 ## Build and run
@@ -170,7 +168,6 @@ crates/fg-facts     facts: claims, confidence, evidence, the dependency graph
 crates/fg-store     the analysis cache (SQLite) and sorted plain-text JSONL user layer
 crates/fg-analysis  analysis passes: seeds, CFG, xrefs, SSA, stack/ABI, MIR/SCCP, graph layout, strings
 crates/fg-service   the one API every front end uses (disasm, IR, hex, overview, graph, live edits)
-crates/fg-cli       the `fulg` CLI (frozen at v0.2.0 in public releases)
 gui                 standalone Rust + QML desktop workbench (`fulg-gui`, cxx-qt / Qt Quick 6)
 xtask               repository tasks (layering check, function-recovery scoring)
 tools/arm64         generator of the AArch64 decoder tables

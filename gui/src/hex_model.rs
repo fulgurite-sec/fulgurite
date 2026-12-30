@@ -70,6 +70,10 @@ pub mod qobject {
         /// Returns the virtual address (`"0x..."`) for byte column `col` (`0..16`) in `row`.
         #[qinvokable]
         fn byte_va_at(self: &HexListModel, row: i32, col: i32) -> QString;
+
+        /// Returns space-separated hex bytes for `row` (e.g. `"55 48 89 e5 ..."`).
+        #[qinvokable]
+        fn row_bytes_text(self: &HexListModel, row: i32) -> QString;
     }
 }
 
@@ -249,5 +253,29 @@ impl qobject::HexListModel {
         };
         let clamped_col = col.clamp(0, item.bytes.len().saturating_sub(1) as i32) as u64;
         QString::from(format!("0x{:x}", item.va.saturating_add(clamped_col)).as_str())
+    }
+
+    pub fn row_bytes_text(&self, row: i32) -> QString {
+        let Ok(row_idx) = usize::try_from(row) else {
+            return QString::from("");
+        };
+        let Some(item) = self.rust().rows.get(row_idx) else {
+            return QString::from("");
+        };
+        let mut out = String::with_capacity(item.bytes.len() * 3);
+        for (i, &val) in item.bytes.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            if matches!(
+                item.states.get(i),
+                Some(fg_service::hex::HexByteState::Unmapped)
+            ) {
+                out.push_str("??");
+            } else {
+                out.push_str(&format!("{val:02x}"));
+            }
+        }
+        QString::from(out.as_str())
     }
 }

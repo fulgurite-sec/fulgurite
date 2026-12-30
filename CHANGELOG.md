@@ -10,12 +10,11 @@ bit-exact, real-CPU-verified LIR/MIR/SSA stack for x86-64, x86-32, and AArch64, 
 24-theme + VS Code-compatible theme engine (`fg-theme`), and a standalone native Rust +
 QML desktop workbench (`fulg-gui`) for Linux, macOS, and Windows.
 
-**Distribution & CLI policy starting in v0.3.0:** standalone `fulg` CLI release builds
-are retired from public releases. Each `v0.3.0` desktop GUI bundle includes `fulg-gui`
-(with bundled Qt 6.8 runtime) alongside the frozen `v0.2.0` `fulg` CLI binary; further
-CLI and headless automation improvements beyond `v0.2.0` are gated behind a subscription
-model. M1 function-recovery code is unchanged from `v0.2.0` (99.46% recall / 99.79%
-precision across 4,154 stripped binaries in
+**Distribution & CLI policy starting in v0.3.0:** public releases ship the native
+desktop GUI (`fulg-gui`, with bundled Qt 6.8 runtime) only. The CLI and headless
+automation track moves completely to a subscription-licensed private edition
+(`fulgurite-cli`). M1 function-recovery code is unchanged from `v0.2.0` (99.46% recall /
+99.79% precision across 4,154 stripped binaries in
 [`docs/benchmark/v0.2.0`](https://github.com/fulgurite-sec/fulgurite/blob/v0.2.0/docs/benchmark/v0.2.0/README.md)).
 
 ### Native Desktop GUI (`fulg-gui`, M3) (2026-12-30)
@@ -52,11 +51,17 @@ precision across 4,154 stripped binaries in
   semantic RE tokens), pure-Rust bounds-checked VS Code `.vsix` (ZIP + RFC 1951
   Inflate + CRC-32) and JSONC importer with WCAG 2.1 contrast repair, and explicit-action
   Open VSX Theme Store search/install.
+- **Day-1 usability & workflow polish:** Welcome screen with persistent Recent Binaries
+  and remembered `FileDialog` directory, window-wide drag-and-drop for ELF/PE binaries
+  and `.vsix`/`.json` themes, clear dismissible error banner with file-type hints
+  (shell wrapper scripts, Mach-O, ZIP, static archives), `Ctrl+C` and right-click
+  clipboard copy across Disassembly/IR/Hex, in-pane Find (`Ctrl+F`) in Disassembly and
+  IR, and synchronized `↑`/`↓` keyboard instruction stepping.
 - **Cross-platform release packaging & CI:** added dedicated `gui (Linux Qt6)` CI job
   (`cargo fmt`, `qmllint`, `clippy -D warnings`, unit tests, offscreen `--smoke-test`)
   and updated `.github/workflows/release.yml` to build, bundle Qt 6.8.3, verify in a
-  clean environment, and sign desktop GUI archives (with bundled frozen `v0.2.0` `fulg`
-  CLI) for Linux x86-64/AArch64, macOS Apple silicon/Intel, and Windows x86-64.
+  clean environment, and sign desktop `fulg-gui` archives for Linux x86-64/AArch64,
+  macOS Apple silicon/Intel, and Windows x86-64.
 
 ### Milestone M2: IR Stack (2026-12-29 – 2026-12-30)
 

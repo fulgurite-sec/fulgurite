@@ -1817,7 +1817,7 @@ fulgurite/
 │   ├── fg-store/       # SQLite cache, JSONL user layer       → fg-facts
 │   ├── fg-service/     # the public service API               → everything above
 │   ├── fulgurited/     # gRPC daemon (planned)                → fg-service
-│   ├── fg-cli/         # `fulg`                               → fg-service
+│   ├── fg-cli/         # `fulg` CLI / headless (subscription edition, private repo)
 │   └── fg-py/          # PyO3 bindings (planned)              → fg-service
 ├── gui/                # Standalone Rust + QML desktop GUI (`fulg-gui`, cxx-qt / Qt Quick 6)
 ├── proto/              # fulgurite.v1 .proto schema (planned)

@@ -66,6 +66,7 @@ impl Default for GuiIrConfig {
 #[derive(Clone, Debug)]
 pub struct BinaryOpenedInfo {
     pub generation: u64,
+    pub full_path: String,
     pub binary_name: String,
     pub format_tag: String,
     pub arch_chip: String,
@@ -528,6 +529,7 @@ impl AnalysisWorker {
                                     };
                                     on_event(WorkerEvent::BinaryOpened(BinaryOpenedInfo {
                                         generation,
+                                        full_path: path.to_string_lossy().into_owned(),
                                         binary_name: binary_name.clone(),
                                         format_tag,
                                         arch_chip: arch_chip.clone(),
@@ -676,7 +678,7 @@ impl AnalysisWorker {
                                 Err(e) => {
                                     on_event(WorkerEvent::StatusError {
                                         generation,
-                                        message: format!("Failed to open binary: {e}"),
+                                        message: explain_open_failure(&path, &e),
                                     });
                                 }
                             }
@@ -2913,6 +2915,45 @@ fn build_graph_snapshot(
     })
 }
 
+fn explain_open_failure(path: &std::path::Path, err: &dyn std::fmt::Display) -> String {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let mut head = [0u8; 8];
+    let n = std::fs::File::open(path)
+        .ok()
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head).ok())
+        .unwrap_or(0);
+    if n >= 2 && &head[..2] == b"#!" {
+        return format!(
+            "Cannot open {name}: this file is a shell/interpreter script, not a compiled ELF or PE binary (open the underlying binary it invokes instead)."
+        );
+    }
+    if n >= 4
+        && matches!(
+            &head[..4],
+            [0xfe, 0xed, 0xfa, 0xce]
+                | [0xfe, 0xed, 0xfa, 0xcf]
+                | [0xce, 0xfa, 0xed, 0xfe]
+                | [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xca, 0xfe, 0xba, 0xbe]
+        )
+    {
+        return format!(
+            "Cannot open {name}: Mach-O binaries are not supported yet (Fulgurite currently supports ELF and PE)."
+        );
+    }
+    if n >= 4 && &head[..4] == b"PK\x03\x04" {
+        return format!(
+            "Cannot open {name}: this is a ZIP archive (to import a VS Code .vsix theme, open Themes -> Import .vsix)."
+        );
+    }
+    if n >= 8 && &head[..8] == b"!<arch>\n" {
+        return format!(
+            "Cannot open {name}: static archive (.a) detected; extract an ELF/COFF object or open a linked ELF/PE binary."
+        );
+    }
+    format!("Failed to open {name}: {err}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3033,5 +3074,33 @@ mod tests {
         sess.save_project(Some(&tmp_dir)).expect("save project");
         assert_eq!(sess.unsaved_edit_count(), 0);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn explain_open_failure_detects_scripts_macho_zip_and_archives() {
+        let dir = std::env::temp_dir().join(format!("fulg-gui-open-err-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let sh = dir.join("7z");
+        std::fs::write(&sh, b"#!/bin/sh\nexec /usr/lib/7zip/7z \"$@\"\n").expect("write script");
+        let msg = explain_open_failure(&sh, &"unrecognized format");
+        assert!(msg.contains("shell/interpreter script"), "got: {msg}");
+
+        let macho = dir.join("macho_bin");
+        std::fs::write(&macho, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).expect("write macho");
+        let msg = explain_open_failure(&macho, &"unrecognized format");
+        assert!(msg.contains("Mach-O"), "got: {msg}");
+
+        let zip = dir.join("theme.vsix");
+        std::fs::write(&zip, b"PK\x03\x04\x14\x00\x00\x00").expect("write zip");
+        let msg = explain_open_failure(&zip, &"unrecognized format");
+        assert!(msg.contains("ZIP archive"), "got: {msg}");
+
+        let ar = dir.join("libfoo.a");
+        std::fs::write(&ar, b"!<arch>\n").expect("write ar");
+        let msg = explain_open_failure(&ar, &"unrecognized format");
+        assert!(msg.contains("static archive"), "got: {msg}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

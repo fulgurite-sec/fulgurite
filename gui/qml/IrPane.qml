@@ -12,11 +12,41 @@ Rectangle {
     required property AppController controller
     required property IrListModel model
 
+    signal copyRequested(string text, string label)
+
+    property bool findOpen: false
+    property int lastFindRow: -1
+    property int findMatchCount: 0
+
     color: theme.bgSurface
 
     function scrollToRow(rowIdx) {
         if (pane.visible && irList.height > 0 && rowIdx >= 0 && rowIdx < irList.count) {
             irList.positionViewAtIndex(rowIdx, ListView.Contain)
+        }
+    }
+
+    function openFind() {
+        pane.findOpen = true
+        irFindInput.forceActiveFocus()
+        irFindInput.selectAll()
+    }
+
+    function runFind(backwards) {
+        var q = irFindInput.text
+        pane.findMatchCount = pane.model.countMatches(q)
+        if (pane.findMatchCount <= 0) {
+            pane.lastFindRow = -1
+            return
+        }
+        var start = backwards ? (pane.lastFindRow > 0 ? pane.lastFindRow - 1 : irList.count - 1)
+                              : (pane.lastFindRow >= 0 ? pane.lastFindRow + 1 : 0)
+        var hit = pane.model.findNext(q, start, backwards)
+        if (hit >= 0) {
+            pane.lastFindRow = hit
+            pane.scrollToRow(hit)
+            var va = pane.model.originVaAtRow(hit)
+            if (va.length > 0) controller.syncCursor(va)
         }
     }
 
@@ -158,23 +188,50 @@ Rectangle {
                     }
                 }
 
-                // Reserved Pseudocode (M3) slot
+                // Reserved Pseudocode (M4) slot
                 Text {
-                    text: "Pseudocode (M3)"
+                    text: "Pseudocode (M4)"
                     font.family: Theme.fontUi
                     font.pixelSize: 10
                     color: theme.textMuted
                     leftPadding: 4
-                    ToolTip.visible: m3Ma.containsMouse
-                    ToolTip.text: "C Pseudocode decompiler plugs in at Milestone M3"
+                    ToolTip.visible: m4Ma.containsMouse
+                    ToolTip.text: "C Pseudocode decompiler plugs in at Milestone M4"
                     MouseArea {
-                        id: m3Ma
+                        id: m4Ma
                         anchors.fill: parent
                         hoverEnabled: true
                     }
                 }
 
                 Item { Layout.fillWidth: true }
+
+                Rectangle {
+                    height: 20
+                    implicitWidth: irFindLbl.implicitWidth + 10
+                    radius: 3
+                    color: pane.findOpen ? theme.bgSelection : (irFindBtnMa.containsMouse ? theme.bgHover : theme.bgSurface)
+                    border.color: pane.findOpen ? theme.accent : theme.borderSubtle
+                    border.width: 1
+                    Text {
+                        id: irFindLbl
+                        anchors.centerIn: parent
+                        text: "Find"
+                        font.family: Theme.fontUi
+                        font.pixelSize: 10
+                        color: pane.findOpen ? theme.textPrimary : theme.textSecondary
+                    }
+                    MouseArea {
+                        id: irFindBtnMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (pane.findOpen) pane.findOpen = false
+                            else pane.openFind()
+                        }
+                    }
+                }
 
                 // Exactness / promoted-slots pill
                 Rectangle {
@@ -206,6 +263,90 @@ Rectangle {
             }
         }
 
+        // Toggleable IR Find bar
+        Rectangle {
+            visible: pane.findOpen
+            Layout.fillWidth: true
+            Layout.preferredHeight: 30
+            color: theme.bgElevated
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                spacing: 6
+
+                TextField {
+                    id: irFindInput
+                    Layout.fillWidth: true
+                    implicitHeight: 22
+                    placeholderText: "Find IR op, variable, or origin address..."
+                    placeholderTextColor: theme.textMuted
+                    color: theme.textPrimary
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    topPadding: 2
+                    bottomPadding: 2
+                    leftPadding: 8
+                    rightPadding: 8
+                    selectByMouse: true
+                    background: Rectangle {
+                        color: theme.bgCanvas
+                        border.color: parent.activeFocus ? theme.accent : theme.borderSubtle
+                        border.width: 1
+                        radius: 3
+                    }
+                    onTextChanged: {
+                        pane.lastFindRow = -1
+                        pane.findMatchCount = pane.model.countMatches(text)
+                        if (pane.findMatchCount > 0) pane.runFind(false)
+                    }
+                    Keys.onReturnPressed: function(ev) {
+                        pane.runFind((ev.modifiers & Qt.ShiftModifier) !== 0)
+                    }
+                    Keys.onEscapePressed: pane.findOpen = false
+                }
+
+                Text {
+                    text: irFindInput.text.length === 0 ? "" : (pane.findMatchCount + " matches")
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    color: pane.findMatchCount > 0 ? theme.accent : theme.confLow
+                }
+
+                Rectangle {
+                    width: 22; height: 20; radius: 3
+                    color: irPrevMa.containsMouse ? theme.bgHover : theme.bgSurface
+                    border.color: theme.borderSubtle; border.width: 1
+                    Text { anchors.centerIn: parent; text: "<"; font.family: Theme.fontMono; font.pixelSize: 10; color: theme.textSecondary }
+                    MouseArea { id: irPrevMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pane.runFind(true) }
+                }
+
+                Rectangle {
+                    width: 22; height: 20; radius: 3
+                    color: irNextMa.containsMouse ? theme.bgHover : theme.bgSurface
+                    border.color: theme.borderSubtle; border.width: 1
+                    Text { anchors.centerIn: parent; text: ">"; font.family: Theme.fontMono; font.pixelSize: 10; color: theme.textSecondary }
+                    MouseArea { id: irNextMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pane.runFind(false) }
+                }
+
+                Rectangle {
+                    width: 22; height: 20; radius: 3
+                    color: irCloseMa.containsMouse ? theme.bgHover : "transparent"
+                    Text { anchors.centerIn: parent; text: "×"; font.family: Theme.fontUi; font.pixelSize: 13; color: theme.textSecondary }
+                    MouseArea { id: irCloseMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pane.findOpen = false }
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: theme.borderSubtle
+            }
+        }
+
         // Virtualized IR ListView
         ListView {
             id: irList
@@ -220,6 +361,7 @@ Rectangle {
                 id: irRow
                 required property string rowKind
                 required property string richText
+                required property string plainText
                 required property string originVaHex
                 required property bool isLinked
 
@@ -267,11 +409,28 @@ Rectangle {
                     id: irMa
                     anchors.fill: parent
                     hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: irRow.originVaHex.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: {
+                    onClicked: function(mouse) {
                         if (irRow.originVaHex.length > 0) {
                             controller.syncCursor(irRow.originVaHex)
                         }
+                        if (mouse.button === Qt.RightButton) {
+                            irRowMenu.popup()
+                        }
+                    }
+                }
+
+                Menu {
+                    id: irRowMenu
+                    MenuItem {
+                        text: "Copy IR Line"
+                        onTriggered: pane.copyRequested(irRow.plainText, "IR line")
+                    }
+                    MenuItem {
+                        text: "Copy Origin Address"
+                        enabled: irRow.originVaHex.length > 0
+                        onTriggered: pane.copyRequested(irRow.originVaHex.replace(/^@/, ""), "origin address")
                     }
                 }
             }
