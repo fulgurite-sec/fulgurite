@@ -256,7 +256,7 @@ pub fn render_disasm_html(row: &DisasmRowData, palette: &ThemePalette) -> String
     }
 }
 
-/// Parses `report.body_text` (generated with `show_origins: true`) into structured
+/// Parses `report.body_text` (formatted with `show_origins: true`) into structured
 /// IR rows with exact originating instruction VAs.
 #[must_use]
 pub fn parse_ir_rows(report: &IrFunctionReport) -> Vec<IrRowData> {
