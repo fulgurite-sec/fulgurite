@@ -17,7 +17,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Persistent user preferences for `fulg-gui`.
+/// Persistent user preferences for `fulgurite`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuiConfig {
     /// Active theme slug identifier (defaults to `"fulgurite-obsidian"`).

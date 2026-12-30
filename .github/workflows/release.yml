@@ -8,7 +8,7 @@ name: release
 # full 5-target desktop build, Qt6 bundling, and clean-environment smoke tests
 # without creating a GitHub release or minting a Zenodo DOI).
 #
-# Starting with v0.3.0, public releases ship self-contained `fulg-gui` desktop
+# Starting with v0.3.0, public releases ship self-contained `fulgurite` desktop
 # bundles (Linux x86-64/ARM64, macOS Apple silicon/Intel, Windows x86-64). The
 # CLI and headless automation track (`fulgurite-cli`) is licensed separately via
 # subscription.
@@ -106,7 +106,52 @@ jobs:
           rustup toolchain install stable --profile minimal --target "$TARGET"
           rustup default stable
           rustc --version
-      - name: Build fulg-gui
+      - name: Generate Windows icon (fulgurite.ico)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $src = [System.Drawing.Image]::FromFile((Resolve-Path "docs/assets/logo-512.png"))
+          $sizes = @(16, 32, 48, 64, 128, 256)
+          $frames = @()
+          foreach ($sz in $sizes) {
+            $bmp = New-Object System.Drawing.Bitmap($sz, $sz)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.DrawImage($src, 0, 0, $sz, $sz)
+            $g.Dispose()
+            $ms = New-Object System.IO.MemoryStream
+            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            $frames += ,@($sz, $ms.ToArray())
+            $ms.Dispose()
+          }
+          $src.Dispose()
+          $icoPath = Join-Path $env:RUNNER_TEMP "fulgurite.ico"
+          $fs = [System.IO.File]::Create($icoPath)
+          $bw = New-Object System.IO.BinaryWriter($fs)
+          $bw.Write([UInt16]0)
+          $bw.Write([UInt16]1)
+          $bw.Write([UInt16]$frames.Count)
+          $offset = 6 + 16 * $frames.Count
+          foreach ($f in $frames) {
+            $sz = $f[0]; $bytes = $f[1]
+            $dim = if ($sz -ge 256) { [byte]0 } else { [byte]$sz }
+            $bw.Write($dim)
+            $bw.Write($dim)
+            $bw.Write([byte]0)
+            $bw.Write([byte]0)
+            $bw.Write([UInt16]1)
+            $bw.Write([UInt16]32)
+            $bw.Write([UInt32]$bytes.Length)
+            $bw.Write([UInt32]$offset)
+            $offset += $bytes.Length
+          }
+          foreach ($f in $frames) { $bw.Write($f[1]) }
+          $bw.Dispose()
+          $fs.Dispose()
+          echo "FULGURITE_WIN_ICON=$icoPath" >> $env:GITHUB_ENV
+      - name: Build fulgurite
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -122,14 +167,14 @@ jobs:
           base="${VERSION%%-*}"
           name="fulgurite-$VERSION-$TARGET"
           mkdir -p "dist/$name"
-          cp "gui/target/$TARGET/release/fulg-gui" "dist/$name/"
+          cp "gui/target/$TARGET/release/fulgurite" "dist/$name/"
           cp LICENSE NOTICE README.md "dist/$name/"
           bash tools/release/bundle-linux-gui.sh "$QT_ROOT_DIR" "dist/$name"
-          gui_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "dist/$name/fulg-gui" --version)"
+          gui_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "dist/$name/fulgurite" --version)"
           echo "$gui_ver"
-          [ "$gui_ver" = "fulg-gui $base" ]
+          [ "$gui_ver" = "fulgurite $base" ]
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" QT_QPA_PLATFORM=offscreen \
-            "dist/$name/fulg-gui" --smoke-test /bin/true
+            "dist/$name/fulgurite" --smoke-test /bin/true
           cd dist || exit 1
           tar -czf "$name.tar.gz" "$name"
           rm -r "$name"
@@ -141,8 +186,18 @@ jobs:
           base="${VERSION%%-*}"
           name="fulgurite-$VERSION-$TARGET"
           app="dist/$name/Fulgurite.app"
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/PlugIns/platforms"
-          cp "gui/target/$TARGET/release/fulg-gui" "$app/Contents/MacOS/fulg-gui"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/PlugIns/platforms"
+          cp "gui/target/$TARGET/release/fulgurite" "$app/Contents/MacOS/fulgurite"
+          iconset="$RUNNER_TEMP/Fulgurite.iconset"
+          rm -rf "$iconset" && mkdir -p "$iconset"
+          for sz in 16 32 128 256 512; do
+            sips -z "$sz" "$sz" docs/assets/logo-512.png --out "$iconset/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            if [ "$sz2" -le 512 ]; then
+              sips -z "$sz2" "$sz2" docs/assets/logo-512.png --out "$iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+            fi
+          done
+          iconutil -c icns "$iconset" -o "$app/Contents/Resources/Fulgurite.icns"
           cat > "$app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -155,7 +210,9 @@ jobs:
             <key>CFBundleIdentifier</key>
             <string>org.fulgurite-sec.fulgurite</string>
             <key>CFBundleExecutable</key>
-            <string>fulg-gui</string>
+            <string>fulgurite</string>
+            <key>CFBundleIconFile</key>
+            <string>Fulgurite</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
@@ -174,11 +231,11 @@ jobs:
           fi
           "$QT_ROOT_DIR/bin/macdeployqt" "$app" -qmldir=gui/qml -no-strip
           cp LICENSE NOTICE README.md "dist/$name/"
-          gui_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$app/Contents/MacOS/fulg-gui" --version)"
+          gui_ver="$(env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$app/Contents/MacOS/fulgurite" --version)"
           echo "$gui_ver"
-          [ "$gui_ver" = "fulg-gui $base" ]
+          [ "$gui_ver" = "fulgurite $base" ]
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" QT_QPA_PLATFORM=offscreen \
-            "$app/Contents/MacOS/fulg-gui" --smoke-test
+            "$app/Contents/MacOS/fulgurite" --smoke-test
           cd dist || exit 1
           tar -czf "$name.tar.gz" "$name"
           rm -r "$name"
@@ -190,22 +247,22 @@ jobs:
           base="${VERSION%%-*}"
           name="fulgurite-$VERSION-$TARGET"
           mkdir -p "dist/$name"
-          cp "gui/target/$TARGET/release/fulg-gui.exe" "dist/$name/"
+          cp "gui/target/$TARGET/release/fulgurite.exe" "dist/$name/"
           cp LICENSE NOTICE README.md "dist/$name/"
           "$QT_ROOT_DIR/bin/windeployqt.exe" --release --qmldir gui/qml \
-            --no-translations --no-compiler-runtime "dist/$name/fulg-gui.exe"
+            --no-translations --no-compiler-runtime "dist/$name/fulgurite.exe"
           if [ ! -f "dist/$name/platforms/qoffscreen.dll" ] && [ -f "$QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" ]; then
             mkdir -p "dist/$name/platforms"
             cp "$QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" "dist/$name/platforms/"
           fi
           # Verify bundled executable with Qt SDK environment variables cleared.
           clean_path="$(python3 -c 'import os; qt = os.environ.get("QT_ROOT_DIR", "").lower().replace("\\", "/"); parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if not qt or qt not in p.lower().replace("\\", "/")]; print(os.pathsep.join(parts))')"
-          gui_ver="$(env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH PATH="$clean_path" "dist/$name/fulg-gui.exe" --version | tr -d '\r')"
+          gui_ver="$(env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH PATH="$clean_path" "dist/$name/fulgurite.exe" --version | tr -d '\r')"
           echo "$gui_ver"
-          [ "$gui_ver" = "fulg-gui $base" ]
+          [ "$gui_ver" = "fulgurite $base" ]
           env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH \
             PATH="$clean_path" QT_QPA_PLATFORM=offscreen \
-            "dist/$name/fulg-gui.exe" --smoke-test "dist/$name/fulg-gui.exe"
+            "dist/$name/fulgurite.exe" --smoke-test "dist/$name/fulgurite.exe"
           cd dist || exit 1
           7z a -tzip "$name.zip" "$name" >/dev/null
           rm -r "$name"

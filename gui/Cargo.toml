@@ -4,7 +4,7 @@
 [workspace]
 
 [package]
-name = "fulg-gui"
+name = "fulgurite"
 version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -12,7 +12,7 @@ publish = false
 repository = "https://github.com/fulgurite-sec/fulgurite"
 
 [[bin]]
-name = "fulg-gui"
+name = "fulgurite"
 path = "src/main.rs"
 
 [dependencies]

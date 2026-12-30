@@ -5,21 +5,21 @@
 ## 0.3.0 (2026-12-30)
 
 Intermediate-representation and native desktop GUI release: completes **Milestone M2
-(IR stack)** and **Milestone M3 (Native Desktop GUI v1 — `fulg-gui`)**. Adds a
+(IR stack)** and **Milestone M3 (Native Desktop GUI v1 — `fulgurite`)**. Adds a
 bit-exact, real-CPU-verified LIR/MIR/SSA stack for x86-64, x86-32, and AArch64, a
 24-theme + VS Code-compatible theme engine (`fg-theme`), and a standalone native Rust +
-QML desktop workbench (`fulg-gui`) for Linux, macOS, and Windows.
+QML desktop workbench (`fulgurite`) for Linux, macOS, and Windows.
 
 **Distribution & CLI policy starting in v0.3.0:** public releases ship the native
-desktop GUI (`fulg-gui`, with bundled Qt 6.8 runtime) only. The CLI and headless
+desktop GUI (`fulgurite`, with bundled Qt 6.8 runtime) only. The CLI and headless
 automation track moves completely to a subscription-licensed private edition
 (`fulgurite-cli`). M1 function-recovery code is unchanged from `v0.2.0` (99.46% recall /
 99.79% precision across 4,154 stripped binaries in
 [`docs/benchmark/v0.2.0`](https://github.com/fulgurite-sec/fulgurite/blob/v0.2.0/docs/benchmark/v0.2.0/README.md)).
 
-### Native Desktop GUI (`fulg-gui`, M3) (2026-12-30)
+### Native Desktop GUI (`fulgurite`, M3) (2026-12-30)
 
-- **Pure Rust + QML workbench (`gui/`):** standalone native desktop binary (`fulg-gui`,
+- **Pure Rust + QML workbench (`gui/`):** standalone native desktop binary (`fulgurite`,
   `cxx-qt 0.10`, Qt Quick 6, zero hand-written C++ files) keeping all core crates
   `#![forbid(unsafe_code)]` and independent of Qt6 for headless workspace builds.
 - **Synchronized 4-zone Workbench:** searchable/sortable Functions sidebar with
@@ -60,7 +60,7 @@ automation track moves completely to a subscription-licensed private edition
 - **Cross-platform release packaging & CI:** added dedicated `gui (Linux Qt6)` CI job
   (`cargo fmt`, `qmllint`, `clippy -D warnings`, unit tests, offscreen `--smoke-test`)
   and updated `.github/workflows/release.yml` to build, bundle Qt 6.8.3, verify in a
-  clean environment, and sign desktop `fulg-gui` archives for Linux x86-64/AArch64,
+  clean environment, and sign desktop `fulgurite` archives for Linux x86-64/AArch64,
   macOS Apple silicon/Intel, and Windows x86-64.
 
 ### Milestone M2: IR Stack (2026-12-29 – 2026-12-30)

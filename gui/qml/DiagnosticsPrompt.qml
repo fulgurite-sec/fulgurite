@@ -36,21 +36,15 @@ Popup {
             Layout.fillWidth: true
             spacing: 8
 
-            Rectangle {
-                width: 24
-                height: 24
-                radius: Theme.radiusSm
-                color: theme.bgSurface
-                border.color: theme.accent
-                border.width: 1
-                Text {
-                    anchors.centerIn: parent
-                    text: "F"
-                    font.family: Theme.fontUi
-                    font.pixelSize: 12
-                    font.weight: Font.Bold
-                    color: theme.accent
-                }
+            Image {
+                width: 26
+                height: 26
+                source: "qrc:/qt/qml/com/fulgurite/gui/assets/logo-512.png"
+                sourceSize.width: 52
+                sourceSize.height: 52
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
             }
 
             Text {

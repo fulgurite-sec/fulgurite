@@ -567,23 +567,16 @@ ApplicationWindow {
                         spacing: 14
                         width: 520
 
-                        Rectangle {
+                        Image {
                             Layout.alignment: Qt.AlignHCenter
-                            width: 52
-                            height: 52
-                            radius: Theme.radiusLg
-                            color: themeBridge.bgElevated
-                            border.color: themeBridge.borderStrong
-                            border.width: 1
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: "F"
-                                font.family: Theme.fontUi
-                                font.pixelSize: 24
-                                font.weight: Font.Bold
-                                color: themeBridge.accent
-                            }
+                            width: 64
+                            height: 64
+                            source: "qrc:/qt/qml/com/fulgurite/gui/assets/logo-512.png"
+                            sourceSize.width: 128
+                            sourceSize.height: 128
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            mipmap: true
                         }
 
                         Text {

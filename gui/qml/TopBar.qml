@@ -36,22 +36,16 @@ Rectangle {
 
         // Brand + Open
         RowLayout {
-            spacing: 6
-            Rectangle {
-                width: 22
-                height: 22
-                radius: Theme.radiusSm
-                color: theme.bgSurface
-                border.color: theme.accent
-                border.width: 1
-                Text {
-                    anchors.centerIn: parent
-                    text: "F"
-                    font.family: Theme.fontUi
-                    font.pixelSize: 12
-                    font.weight: Font.Bold
-                    color: theme.accent
-                }
+            spacing: 7
+            Image {
+                width: 24
+                height: 24
+                source: "qrc:/qt/qml/com/fulgurite/gui/assets/logo-512.png"
+                sourceSize.width: 48
+                sourceSize.height: 48
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
             }
             Text {
                 text: "Fulgurite"
