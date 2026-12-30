@@ -709,32 +709,28 @@ impl qobject::GraphNodeListModel {
         QString::from(line.target_va_hex.as_str())
     }
 
-    pub fn selected_block_x(&self) -> f64 {
+    fn focus_block(&self) -> Option<&GraphBlockData> {
         usize::try_from(*self.selected_block_index())
             .ok()
             .and_then(|i| self.rust().blocks.get(i))
-            .map_or(0.0, |b| f64::from(b.x))
+            .or_else(|| self.rust().blocks.iter().find(|b| b.is_entry))
+            .or_else(|| self.rust().blocks.first())
+    }
+
+    pub fn selected_block_x(&self) -> f64 {
+        self.focus_block().map_or(0.0, |b| f64::from(b.x))
     }
 
     pub fn selected_block_y(&self) -> f64 {
-        usize::try_from(*self.selected_block_index())
-            .ok()
-            .and_then(|i| self.rust().blocks.get(i))
-            .map_or(0.0, |b| f64::from(b.y))
+        self.focus_block().map_or(0.0, |b| f64::from(b.y))
     }
 
     pub fn selected_block_width(&self) -> f64 {
-        usize::try_from(*self.selected_block_index())
-            .ok()
-            .and_then(|i| self.rust().blocks.get(i))
-            .map_or(0.0, |b| f64::from(b.width))
+        self.focus_block().map_or(0.0, |b| f64::from(b.width))
     }
 
     pub fn selected_block_height(&self) -> f64 {
-        usize::try_from(*self.selected_block_index())
-            .ok()
-            .and_then(|i| self.rust().blocks.get(i))
-            .map_or(0.0, |b| f64::from(b.height))
+        self.focus_block().map_or(0.0, |b| f64::from(b.height))
     }
 }
 
