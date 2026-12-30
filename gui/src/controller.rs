@@ -499,6 +499,7 @@ pub struct AppControllerRust {
     graph_worker: Option<GraphWorker>,
     net: Option<NetWorker>,
     current_binary_sha256: String,
+    last_sent_diagnostics_json: String,
     selected_function_va: u64,
     cursor_va: u64,
     graph_neighborhood_center: u64,
@@ -659,6 +660,7 @@ impl Default for AppControllerRust {
             graph_worker: None,
             net: None,
             current_binary_sha256: String::new(),
+            last_sent_diagnostics_json: String::new(),
             selected_function_va: 0,
             cursor_va: 0,
             graph_neighborhood_center: 0,
@@ -1346,6 +1348,7 @@ impl qobject::AppController {
                 functions,
                 loaded,
                 edit_state,
+                diagnostic_report,
             } => {
                 if generation != latest_gen {
                     return;
@@ -1360,6 +1363,15 @@ impl qobject::AppController {
                     self.as_mut().apply_function_loaded(info);
                 }
                 self.as_mut().apply_edit_state(edit_state);
+                if let Some(report) = diagnostic_report {
+                    let preview_json = report.to_pretty_json();
+                    if let Ok(mut guard) = hub().diagnostics_report.lock() {
+                        *guard = *report;
+                    }
+                    self.as_mut()
+                        .set_diagnostics_preview_json(QString::from(preview_json.as_str()));
+                    self.as_mut().maybe_send_diagnostics(&preview_json);
+                }
             }
             WorkerEvent::ProjectSaved {
                 generation,
@@ -1395,6 +1407,9 @@ impl qobject::AppController {
         if !*self.diagnostics_opt_in() || self.rust().smoke_test {
             return;
         }
+        if payload_json == self.rust().last_sent_diagnostics_json {
+            return;
+        }
         let endpoint = hub()
             .config
             .lock()
@@ -1406,6 +1421,7 @@ impl qobject::AppController {
             ));
             return;
         };
+        self.as_mut().rust_mut().last_sent_diagnostics_json = payload_json.to_string();
         if let Some(ref net) = self.rust().net {
             net.send(NetCmd::SendDiagnostics {
                 endpoint,
@@ -1430,6 +1446,7 @@ impl qobject::AppController {
                 *guard = None;
             }
             let mut r = self.as_mut().rust_mut();
+            r.last_sent_diagnostics_json.clear();
             r.back_stack.clear();
             r.forward_stack.clear();
             r.selected_function_va = 0;

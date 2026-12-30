@@ -326,6 +326,7 @@ pub enum WorkerEvent {
         functions: Option<Vec<FunctionRowData>>,
         loaded: Option<FunctionLoadedInfo>,
         edit_state: EditStateInfo,
+        diagnostic_report: Option<Box<DiagnosticReport>>,
     },
     ProjectSaved {
         generation: u64,
@@ -483,6 +484,8 @@ impl AnalysisWorker {
                 let mut session: Option<Arc<Session>> = None;
                 let mut func_ranges: Vec<(u64, u64, String)> = Vec::new();
                 let mut ir_cache = IrLruCache::new();
+                let mut diag_meta: Option<(String, Format, fg_service::core::ArchId, bool, u64)> =
+                    None;
 
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
@@ -499,6 +502,7 @@ impl AnalysisWorker {
                             }
                             ir_cache.clear();
                             func_ranges.clear();
+                            diag_meta = None;
                             let t0 = Instant::now();
                             match Session::open(&path) {
                                 Ok(sess) => {
@@ -592,13 +596,15 @@ impl AnalysisWorker {
                                         Ok((rows, ranges, total_blocks, total_code_bytes, raw)) => {
                                             let elapsed_ms = t0.elapsed().as_millis() as u64;
                                             func_ranges = ranges;
-                                            let report = DiagnosticReport::from_analysis(
+                                            let meta = (
+                                                sess.sha256().to_hex(),
                                                 ov.format,
                                                 ov.arch,
                                                 ov.is_stripped,
-                                                &raw,
                                                 elapsed_ms,
                                             );
+                                            let report = build_diagnostic_report(&sess, &meta, &raw);
+                                            diag_meta = Some(meta);
                                             let initial_entry =
                                                 pick_initial_function(&rows, ov.entry.map(|v| v.0));
                                             let console_msg = if cache_note.is_empty() {
@@ -1016,9 +1022,16 @@ impl AnalysisWorker {
                                 Ok(()) => {
                                     shared_ref.bump_rev();
                                     ir_cache.clear();
-                                    let (rows, ranges) = match build_function_rows(sess) {
-                                        Ok((r, rg, _, _, _)) => (Some(r), rg),
-                                        Err(_) => (None, func_ranges.clone()),
+                                    let (rows, ranges, diag_report) = match build_function_rows(sess)
+                                    {
+                                        Ok((r, rg, _, _, raw)) => (
+                                            Some(r),
+                                            rg,
+                                            diag_meta
+                                                .as_ref()
+                                                .map(|m| Box::new(build_diagnostic_report(sess, m, &raw))),
+                                        ),
+                                        Err(_) => (None, func_ranges.clone(), None),
                                     };
                                     func_ranges = ranges;
                                     let target_entry = if entry != 0 {
@@ -1048,6 +1061,7 @@ impl AnalysisWorker {
                                             "ok",
                                             format!("Renamed 0x{va:x} -> {name}"),
                                         ),
+                                        diagnostic_report: diag_report,
                                     });
                                 }
                                 Err(e) => on_event(WorkerEvent::StatusError {
@@ -1093,6 +1107,7 @@ impl AnalysisWorker {
                                         functions: None,
                                         loaded,
                                         edit_state: make_edit_state(sess, "ok", msg),
+                                        diagnostic_report: None,
                                     });
                                 }
                                 Err(e) => on_event(WorkerEvent::StatusError {
@@ -1113,9 +1128,16 @@ impl AnalysisWorker {
                                 Ok(()) => {
                                     shared_ref.bump_rev();
                                     ir_cache.clear();
-                                    let (rows, ranges) = match build_function_rows(sess) {
-                                        Ok((r, rg, _, _, _)) => (r, rg),
-                                        Err(_) => (Vec::new(), Vec::new()),
+                                    let (rows, ranges, diag_report) = match build_function_rows(sess)
+                                    {
+                                        Ok((r, rg, _, _, raw)) => (
+                                            r,
+                                            rg,
+                                            diag_meta
+                                                .as_ref()
+                                                .map(|m| Box::new(build_diagnostic_report(sess, m, &raw))),
+                                        ),
+                                        Err(_) => (Vec::new(), Vec::new(), None),
                                     };
                                     func_ranges = ranges;
                                     let next_entry = pick_initial_function(
@@ -1146,6 +1168,7 @@ impl AnalysisWorker {
                                                 "Rejected IsFunction(0x{entry:x}) and re-projected CFG"
                                             ),
                                         ),
+                                        diagnostic_report: diag_report,
                                     });
                                 }
                                 Err(e) => on_event(WorkerEvent::StatusError {
@@ -1167,9 +1190,16 @@ impl AnalysisWorker {
                                 Ok(true) => {
                                     shared_ref.bump_rev();
                                     ir_cache.clear();
-                                    let (rows, ranges) = match build_function_rows(sess) {
-                                        Ok((r, rg, _, _, _)) => (Some(r), rg),
-                                        Err(_) => (None, func_ranges.clone()),
+                                    let (rows, ranges, diag_report) = match build_function_rows(sess)
+                                    {
+                                        Ok((r, rg, _, _, raw)) => (
+                                            Some(r),
+                                            rg,
+                                            diag_meta
+                                                .as_ref()
+                                                .map(|m| Box::new(build_diagnostic_report(sess, m, &raw))),
+                                        ),
+                                        Err(_) => (None, func_ranges.clone(), None),
                                     };
                                     func_ranges = ranges;
                                     let target_entry =
@@ -1204,6 +1234,7 @@ impl AnalysisWorker {
                                             "info",
                                             "Undid last edit".into(),
                                         ),
+                                        diagnostic_report: diag_report,
                                     });
                                 }
                                 Ok(false) => {}
@@ -1226,9 +1257,16 @@ impl AnalysisWorker {
                                 Ok(true) => {
                                     shared_ref.bump_rev();
                                     ir_cache.clear();
-                                    let (rows, ranges) = match build_function_rows(sess) {
-                                        Ok((r, rg, _, _, _)) => (Some(r), rg),
-                                        Err(_) => (None, func_ranges.clone()),
+                                    let (rows, ranges, diag_report) = match build_function_rows(sess)
+                                    {
+                                        Ok((r, rg, _, _, raw)) => (
+                                            Some(r),
+                                            rg,
+                                            diag_meta
+                                                .as_ref()
+                                                .map(|m| Box::new(build_diagnostic_report(sess, m, &raw))),
+                                        ),
+                                        Err(_) => (None, func_ranges.clone(), None),
                                     };
                                     func_ranges = ranges;
                                     let target_entry =
@@ -1263,6 +1301,7 @@ impl AnalysisWorker {
                                             "info",
                                             "Redid edit".into(),
                                         ),
+                                        diagnostic_report: diag_report,
                                     });
                                 }
                                 Ok(false) => {}
@@ -1484,6 +1523,22 @@ fn build_function_rows(
         total_code_bytes,
         funcs.functions,
     ))
+}
+
+fn build_diagnostic_report(
+    sess: &Session,
+    meta: &(String, Format, fg_service::core::ArchId, bool, u64),
+    raw: &[fg_service::functions::FunctionInfo],
+) -> DiagnosticReport {
+    DiagnosticReport::from_analysis(
+        meta.0.clone(),
+        meta.1,
+        meta.2,
+        meta.3,
+        raw,
+        meta.4,
+        sess.human_edit_summary().into(),
+    )
 }
 
 fn make_edit_state(sess: &Session, level: &'static str, msg: String) -> EditStateInfo {
