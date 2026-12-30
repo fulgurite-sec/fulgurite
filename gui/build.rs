@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
+use std::path::PathBuf;
 
 fn main() {
+    println!("cargo::rerun-if-changed=../docs/assets/logo-512.png");
+    println!("cargo::rerun-if-env-changed=FULGURITE_WIN_ICON");
+
     CxxQtBuilder::new_qml_module(
         QmlModule::new("com.fulgurite.gui")
             .qml_file(QmlFile::from("qml/Theme.qml").singleton(true))
@@ -31,6 +35,7 @@ fn main() {
                 "qml/DiagnosticsPrompt.qml",
             ]),
     )
+    .qrc("resources.qrc")
     .qt_module("Quick")
     .qt_module("QuickControls2")
     .files([
@@ -45,4 +50,33 @@ fn main() {
         "src/controller.rs",
     ])
     .build();
+
+    embed_windows_icon();
+}
+
+fn embed_windows_icon() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let Ok(ico_raw) = std::env::var("FULGURITE_WIN_ICON") else {
+        return;
+    };
+    let ico = PathBuf::from(&ico_raw);
+    if !ico.exists() {
+        return;
+    }
+    println!("cargo::rerun-if-changed={}", ico.display());
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let rc_path = out_dir.join("fulgurite.rc");
+    let res_path = out_dir.join("fulgurite.res");
+    let escaped = ico.to_string_lossy().replace('\\', "\\\\");
+    std::fs::write(&rc_path, format!("1 ICON \"{escaped}\"\n")).expect("write fulgurite.rc");
+    let status = std::process::Command::new("rc.exe")
+        .args(["/nologo", "/fo"])
+        .arg(&res_path)
+        .arg(&rc_path)
+        .status()
+        .expect("run rc.exe to embed Windows application icon");
+    assert!(status.success(), "rc.exe failed with status {status}");
+    println!("cargo::rustc-link-arg={}", res_path.display());
 }

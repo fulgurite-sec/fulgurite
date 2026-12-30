@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 MD Naved Raja Khan
 // SPDX-License-Identifier: Apache-2.0
 
-//! Native Rust + QML desktop workbench for Fulgurite (`fulg-gui`).
+//! Native Rust + QML desktop workbench for Fulgurite (`fulgurite`).
 
 mod controller;
 mod diagnostics;
@@ -28,7 +28,7 @@ fn main() {
 
     for arg in env::args().skip(1) {
         if arg == "--version" || arg == "-V" {
-            println!("fulg-gui {}", env!("CARGO_PKG_VERSION"));
+            println!("fulgurite {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         if arg == "--smoke-test" {
@@ -53,6 +53,24 @@ fn main() {
     QQuickStyle::set_style(&QString::from("Basic"));
 
     let mut app = QGuiApplication::new();
+    if let Some(mut app_pin) = app.as_mut() {
+        app_pin
+            .as_mut()
+            .set_application_name(&QString::from("fulgurite"));
+        app_pin
+            .as_mut()
+            .set_application_display_name(&QString::from("Fulgurite"));
+        app_pin
+            .as_mut()
+            .set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
+        app_pin
+            .as_mut()
+            .set_organization_name(&QString::from("Fulgurite"));
+        app_pin
+            .as_mut()
+            .set_organization_domain(&QString::from("fulgurite-sec.org"));
+        QGuiApplication::set_desktop_file_name(&QString::from("fulgurite"));
+    }
     let mut engine = QQmlApplicationEngine::new();
 
     if let Some(engine) = engine.as_mut() {

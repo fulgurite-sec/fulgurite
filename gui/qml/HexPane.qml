@@ -14,6 +14,8 @@ Rectangle {
 
     property bool followCursor: true
 
+    signal copyRequested(string text, string label)
+
     color: theme.bgSurface
 
     function scrollToRow(rowIdx) {
@@ -237,7 +239,25 @@ Rectangle {
                     id: rowHover
                     anchors.fill: parent
                     hoverEnabled: true
-                    acceptedButtons: Qt.NoButton
+                    acceptedButtons: Qt.RightButton
+                    onClicked: hexRowMenu.popup()
+                }
+
+                Menu {
+                    id: hexRowMenu
+                    MenuItem {
+                        text: "Copy Row VA"
+                        onTriggered: pane.copyRequested(hexRow.vaHex, hexRow.vaHex)
+                    }
+                    MenuItem {
+                        text: "Copy File Offset"
+                        enabled: hexRow.fileOffHex.length > 0
+                        onTriggered: pane.copyRequested(hexRow.fileOffHex, "file offset")
+                    }
+                    MenuItem {
+                        text: "Copy Row Bytes"
+                        onTriggered: pane.copyRequested(pane.model.rowBytesText(hexRow.index), "hex bytes")
+                    }
                 }
 
                 RowLayout {

@@ -29,7 +29,7 @@ abstract: >-
   generated from Arm's machine-readable specification, a fact store with
   confidence and evidence, function and control-flow recovery, cross-references,
   a real-CPU-verified LIR/MIR/SSA intermediate representation with stack-frame
-  and ABI analysis, a native Rust and QML desktop workbench (fulg-gui), and a
+  and ABI analysis, a native Rust and QML desktop workbench (fulgurite), and a
   scorer that compares its function recovery with existing disassemblers.
 keywords:
   - reverse engineering

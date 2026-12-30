@@ -18,12 +18,41 @@ Rectangle {
     signal focusXrefs()
     signal requestRename(string vaHex)
     signal requestComment(string vaHex)
+    signal copyRequested(string text, string label)
+
+    property bool findOpen: false
+    property int lastFindRow: -1
+    property int findMatchCount: 0
 
     color: theme.bgSurface
 
     function scrollToRow(rowIdx) {
         if (pane.visible && disasmList.height > 0 && rowIdx >= 0 && rowIdx < disasmList.count) {
             disasmList.positionViewAtIndex(rowIdx, ListView.Contain)
+        }
+    }
+
+    function openFind() {
+        pane.findOpen = true
+        findInput.forceActiveFocus()
+        findInput.selectAll()
+    }
+
+    function runFind(backwards) {
+        var q = findInput.text
+        pane.findMatchCount = pane.model.countMatches(q)
+        if (pane.findMatchCount <= 0) {
+            pane.lastFindRow = -1
+            return
+        }
+        var start = backwards ? (pane.lastFindRow > 0 ? pane.lastFindRow - 1 : disasmList.count - 1)
+                              : (pane.lastFindRow >= 0 ? pane.lastFindRow + 1 : 0)
+        var hit = pane.model.findNext(q, start, backwards)
+        if (hit >= 0) {
+            pane.lastFindRow = hit
+            pane.scrollToRow(hit)
+            var va = pane.model.vaAtRow(hit)
+            if (va.length > 0) controller.syncCursor(va)
         }
     }
 
@@ -118,6 +147,36 @@ Rectangle {
 
                 Rectangle {
                     height: 20
+                    implicitWidth: findLbl.implicitWidth + 12
+                    radius: 3
+                    color: pane.findOpen ? theme.bgSelection : (findBtnMa.containsMouse ? theme.bgHover : theme.bgSurface)
+                    border.color: pane.findOpen ? theme.accent : theme.borderSubtle
+                    border.width: 1
+                    Text {
+                        id: findLbl
+                        anchors.centerIn: parent
+                        text: "Find"
+                        font.family: Theme.fontUi
+                        font.pixelSize: 10
+                        color: pane.findOpen ? theme.textPrimary : theme.textSecondary
+                    }
+                    MouseArea {
+                        id: findBtnMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (pane.findOpen) {
+                                pane.findOpen = false
+                            } else {
+                                pane.openFind()
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 20
                     implicitWidth: gotoLbl.implicitWidth + 12
                     radius: 3
                     color: gotoMa.containsMouse ? theme.bgHover : theme.bgSurface
@@ -150,6 +209,90 @@ Rectangle {
             }
         }
 
+        // Toggleable in-function Find bar (Ctrl+F)
+        Rectangle {
+            visible: pane.findOpen
+            Layout.fillWidth: true
+            Layout.preferredHeight: 30
+            color: theme.bgElevated
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                spacing: 6
+
+                TextField {
+                    id: findInput
+                    Layout.fillWidth: true
+                    implicitHeight: 22
+                    placeholderText: "Find mnemonic, register, address, or bytes..."
+                    placeholderTextColor: theme.textMuted
+                    color: theme.textPrimary
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    topPadding: 2
+                    bottomPadding: 2
+                    leftPadding: 8
+                    rightPadding: 8
+                    selectByMouse: true
+                    background: Rectangle {
+                        color: theme.bgCanvas
+                        border.color: parent.activeFocus ? theme.accent : theme.borderSubtle
+                        border.width: 1
+                        radius: 3
+                    }
+                    onTextChanged: {
+                        pane.lastFindRow = -1
+                        pane.findMatchCount = pane.model.countMatches(text)
+                        if (pane.findMatchCount > 0) pane.runFind(false)
+                    }
+                    Keys.onReturnPressed: function(ev) {
+                        pane.runFind((ev.modifiers & Qt.ShiftModifier) !== 0)
+                    }
+                    Keys.onEscapePressed: pane.findOpen = false
+                }
+
+                Text {
+                    text: findInput.text.length === 0 ? "" : (pane.findMatchCount + " matches")
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    color: pane.findMatchCount > 0 ? theme.accent : theme.confLow
+                }
+
+                Rectangle {
+                    width: 22; height: 20; radius: 3
+                    color: prevFMa.containsMouse ? theme.bgHover : theme.bgSurface
+                    border.color: theme.borderSubtle; border.width: 1
+                    Text { anchors.centerIn: parent; text: "<"; font.family: Theme.fontMono; font.pixelSize: 10; color: theme.textSecondary }
+                    MouseArea { id: prevFMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pane.runFind(true) }
+                }
+
+                Rectangle {
+                    width: 22; height: 20; radius: 3
+                    color: nextFMa.containsMouse ? theme.bgHover : theme.bgSurface
+                    border.color: theme.borderSubtle; border.width: 1
+                    Text { anchors.centerIn: parent; text: ">"; font.family: Theme.fontMono; font.pixelSize: 10; color: theme.textSecondary }
+                    MouseArea { id: nextFMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pane.runFind(false) }
+                }
+
+                Rectangle {
+                    width: 22; height: 20; radius: 3
+                    color: closeFMa.containsMouse ? theme.bgHover : "transparent"
+                    Text { anchors.centerIn: parent; text: "×"; font.family: Theme.fontUi; font.pixelSize: 13; color: theme.textSecondary }
+                    MouseArea { id: closeFMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pane.findOpen = false }
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: theme.borderSubtle
+            }
+        }
+
         // Virtualized disassembly ListView
         ListView {
             id: disasmList
@@ -166,6 +309,7 @@ Rectangle {
                 required property string vaHex
                 required property string bytesHex
                 required property string richText
+                required property string plainText
                 required property bool isSelected
                 required property bool overlapsLabel
                 required property string targetVaHex
@@ -257,6 +401,20 @@ Rectangle {
 
                 Menu {
                     id: rowMenu
+                    MenuItem {
+                        text: "Copy Address"
+                        onTriggered: pane.copyRequested(rowItem.vaHex, rowItem.vaHex)
+                    }
+                    MenuItem {
+                        text: "Copy Instruction (Ctrl+C)"
+                        onTriggered: pane.copyRequested(rowItem.vaHex + "  " + rowItem.plainText, "instruction")
+                    }
+                    MenuItem {
+                        text: "Copy Hex Bytes"
+                        enabled: rowItem.bytesHex.length > 0
+                        onTriggered: pane.copyRequested(rowItem.bytesHex, "hex bytes")
+                    }
+                    MenuSeparator {}
                     MenuItem {
                         text: "Rename Symbol (N)"
                         onTriggered: pane.requestRename(rowItem.vaHex)

@@ -17,7 +17,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Persistent user preferences for `fulg-gui`.
+/// Persistent user preferences for `fulgurite`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuiConfig {
     /// Active theme slug identifier (defaults to `"fulgurite-obsidian"`).
@@ -44,6 +44,12 @@ pub struct GuiConfig {
     /// Default minimum character length for string scanning (`2..=64`).
     #[serde(default = "default_string_min_len")]
     pub default_string_min_len: usize,
+    /// Recently opened binary file paths (most recent first, capped at 10).
+    #[serde(default)]
+    pub recent_files: Vec<String>,
+    /// Last directory used to open a binary.
+    #[serde(default)]
+    pub last_open_dir: Option<String>,
 }
 
 fn default_theme_id() -> String {
@@ -77,6 +83,8 @@ impl Default for GuiConfig {
             keybind_preset: default_keybind_preset(),
             default_ir_tier: default_ir_tier(),
             default_string_min_len: default_string_min_len(),
+            recent_files: Vec::new(),
+            last_open_dir: None,
         }
     }
 }
@@ -157,6 +165,24 @@ impl GuiConfig {
             .map(str::trim)
             .filter(|u| u.starts_with("https://"))
             .map(ToString::to_string)
+    }
+
+    /// Records a successfully opened binary path in `recent_files` (deduplicated,
+    /// capped at 10) and remembers its parent directory in `last_open_dir`.
+    pub fn record_recent_file(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.recent_files.retain(|p| p != trimmed);
+        self.recent_files.insert(0, trimmed.to_string());
+        self.recent_files.truncate(10);
+        if let Some(parent) = Path::new(trimmed).parent() {
+            let dir = parent.to_string_lossy();
+            if !dir.is_empty() {
+                self.last_open_dir = Some(dir.into_owned());
+            }
+        }
     }
 }
 
@@ -395,11 +421,29 @@ mod tests {
             keybind_preset: "ida".into(),
             default_ir_tier: "lir".into(),
             default_string_min_len: 6,
+            recent_files: vec!["/bin/true".into()],
+            last_open_dir: Some("/bin".into()),
         };
         cfg.save(&path).expect("save config");
         let loaded = GuiConfig::load_or_default(&path);
         assert_eq!(loaded, cfg);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_files_deduplicates_caps_at_ten_and_tracks_last_dir() {
+        let mut cfg = GuiConfig::default();
+        for i in 0..12 {
+            cfg.record_recent_file(&format!("/tmp/dir{i}/bin{i}"));
+        }
+        assert_eq!(cfg.recent_files.len(), 10);
+        assert_eq!(cfg.recent_files[0], "/tmp/dir11/bin11");
+        assert_eq!(cfg.last_open_dir.as_deref(), Some("/tmp/dir11"));
+
+        cfg.record_recent_file("/tmp/dir5/bin5");
+        assert_eq!(cfg.recent_files.len(), 10);
+        assert_eq!(cfg.recent_files[0], "/tmp/dir5/bin5");
+        assert_eq!(cfg.last_open_dir.as_deref(), Some("/tmp/dir5"));
     }
 
     #[test]

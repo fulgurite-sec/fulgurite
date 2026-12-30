@@ -114,6 +114,26 @@ pub mod qobject {
         #[qinvokable]
         fn set_cursor_va(self: Pin<&mut DisasmListModel>, va_hex: QString) -> i32;
 
+        #[qinvokable]
+        fn step_cursor_va(self: &DisasmListModel, delta: i32) -> QString;
+
+        #[qinvokable]
+        fn find_next(
+            self: &DisasmListModel,
+            query: QString,
+            start_row: i32,
+            backwards: bool,
+        ) -> i32;
+
+        #[qinvokable]
+        fn count_matches(self: &DisasmListModel, query: QString) -> i32;
+
+        #[qinvokable]
+        fn va_at_row(self: &DisasmListModel, row: i32) -> QString;
+
+        #[qinvokable]
+        fn selected_copy_text(self: &DisasmListModel) -> QString;
+
         // ==================== IrListModel ====================
         #[qobject]
         #[base = QAbstractListModel]
@@ -151,6 +171,15 @@ pub mod qobject {
 
         #[qinvokable]
         fn set_linked_va(self: Pin<&mut IrListModel>, va_hex: QString) -> i32;
+
+        #[qinvokable]
+        fn find_next(self: &IrListModel, query: QString, start_row: i32, backwards: bool) -> i32;
+
+        #[qinvokable]
+        fn count_matches(self: &IrListModel, query: QString) -> i32;
+
+        #[qinvokable]
+        fn origin_va_at_row(self: &IrListModel, row: i32) -> QString;
 
         // ==================== ThemeListModel ====================
         #[qobject]
@@ -556,6 +585,128 @@ impl qobject::DisasmListModel {
             .position(|row| row.row_kind == "insn" && row.va == va)
             .map_or(-1, |i| i as i32)
     }
+
+    pub fn step_cursor_va(&self, delta: i32) -> QString {
+        let r = self.rust();
+        match step_disasm_va(&r.rows, r.cursor_va, delta) {
+            Some(va) => QString::from(format!("0x{va:x}").as_str()),
+            None => QString::from(""),
+        }
+    }
+
+    pub fn find_next(&self, query: QString, start_row: i32, backwards: bool) -> i32 {
+        find_disasm_row(&self.rust().rows, &query.to_string(), start_row, backwards)
+    }
+
+    pub fn count_matches(&self, query: QString) -> i32 {
+        count_disasm_matches(&self.rust().rows, &query.to_string())
+    }
+
+    pub fn va_at_row(&self, row: i32) -> QString {
+        let Ok(idx) = usize::try_from(row) else {
+            return QString::from("");
+        };
+        let Some(item) = self.rust().rows.get(idx) else {
+            return QString::from("");
+        };
+        if item.row_kind == "insn" || item.row_kind == "bad" {
+            QString::from(format!("0x{:x}", item.va).as_str())
+        } else {
+            QString::from("")
+        }
+    }
+
+    pub fn selected_copy_text(&self) -> QString {
+        let r = self.rust();
+        if r.cursor_va == 0 {
+            return QString::from("");
+        }
+        if let Some(item) = r
+            .rows
+            .iter()
+            .find(|row| (row.row_kind == "insn" || row.row_kind == "bad") && row.va == r.cursor_va)
+        {
+            QString::from(format!("0x{:x}  {}", item.va, item.plain_text).as_str())
+        } else {
+            QString::from("")
+        }
+    }
+}
+
+fn disasm_row_matches(row: &DisasmRowData, q_lower: &str) -> bool {
+    if row.plain_text.to_ascii_lowercase().contains(q_lower)
+        || row.bytes_hex.to_ascii_lowercase().contains(q_lower)
+    {
+        return true;
+    }
+    if row.row_kind == "insn" || row.row_kind == "bad" {
+        let va_str = format!("0x{:x}", row.va);
+        if va_str.contains(q_lower) {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_disasm_row(rows: &[DisasmRowData], query: &str, start_row: i32, backwards: bool) -> i32 {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() || rows.is_empty() {
+        return -1;
+    }
+    let len = rows.len();
+    for step in 0..len {
+        let idx = if backwards {
+            let base = if start_row < 0 {
+                len - 1
+            } else {
+                (start_row as usize).min(len - 1)
+            };
+            (base + len - (step % len)) % len
+        } else {
+            let base = if start_row < 0 {
+                0
+            } else {
+                (start_row as usize) % len
+            };
+            (base + step) % len
+        };
+        if disasm_row_matches(&rows[idx], &q) {
+            return idx as i32;
+        }
+    }
+    -1
+}
+
+fn count_disasm_matches(rows: &[DisasmRowData], query: &str) -> i32 {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return 0;
+    }
+    rows.iter().filter(|r| disasm_row_matches(r, &q)).count() as i32
+}
+
+fn step_disasm_va(rows: &[DisasmRowData], cursor_va: u64, delta: i32) -> Option<u64> {
+    if delta == 0 || rows.is_empty() {
+        return None;
+    }
+    let cur_idx = rows
+        .iter()
+        .position(|r| (r.row_kind == "insn" || r.row_kind == "bad") && r.va == cursor_va);
+    match cur_idx {
+        Some(idx) if delta > 0 => rows[idx + 1..]
+            .iter()
+            .find(|r| r.row_kind == "insn" || r.row_kind == "bad")
+            .map(|r| r.va),
+        Some(idx) => rows[..idx]
+            .iter()
+            .rev()
+            .find(|r| r.row_kind == "insn" || r.row_kind == "bad")
+            .map(|r| r.va),
+        None => rows
+            .iter()
+            .find(|r| r.row_kind == "insn" || r.row_kind == "bad")
+            .map(|r| r.va),
+    }
 }
 
 // ============================================================================
@@ -664,6 +815,78 @@ impl qobject::IrListModel {
             .position(|row| row.row_kind == "inst" && row.origin_vas.contains(&va))
             .map_or(-1, |i| i as i32)
     }
+
+    pub fn find_next(&self, query: QString, start_row: i32, backwards: bool) -> i32 {
+        find_ir_row(&self.rust().rows, &query.to_string(), start_row, backwards)
+    }
+
+    pub fn count_matches(&self, query: QString) -> i32 {
+        count_ir_matches(&self.rust().rows, &query.to_string())
+    }
+
+    pub fn origin_va_at_row(&self, row: i32) -> QString {
+        let Ok(idx) = usize::try_from(row) else {
+            return QString::from("");
+        };
+        let Some(item) = self.rust().rows.get(idx) else {
+            return QString::from("");
+        };
+        match item.primary_va {
+            Some(va) => QString::from(format!("0x{va:x}").as_str()),
+            None => QString::from(""),
+        }
+    }
+}
+
+fn ir_row_matches(row: &IrRowData, q_lower: &str) -> bool {
+    if row.code_text.to_ascii_lowercase().contains(q_lower)
+        || row.origin_badge.to_ascii_lowercase().contains(q_lower)
+    {
+        return true;
+    }
+    if let Some(va) = row.primary_va
+        && format!("0x{va:x}").contains(q_lower)
+    {
+        return true;
+    }
+    false
+}
+
+fn find_ir_row(rows: &[IrRowData], query: &str, start_row: i32, backwards: bool) -> i32 {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() || rows.is_empty() {
+        return -1;
+    }
+    let len = rows.len();
+    for step in 0..len {
+        let idx = if backwards {
+            let base = if start_row < 0 {
+                len - 1
+            } else {
+                (start_row as usize).min(len - 1)
+            };
+            (base + len - (step % len)) % len
+        } else {
+            let base = if start_row < 0 {
+                0
+            } else {
+                (start_row as usize) % len
+            };
+            (base + step) % len
+        };
+        if ir_row_matches(&rows[idx], &q) {
+            return idx as i32;
+        }
+    }
+    -1
+}
+
+fn count_ir_matches(rows: &[IrRowData], query: &str) -> i32 {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return 0;
+    }
+    rows.iter().filter(|r| ir_row_matches(r, &q)).count() as i32
 }
 
 // ============================================================================
@@ -1271,5 +1494,55 @@ mod tests {
                 .iter()
                 .any(|c| c.action_id == "select_theme" && c.action_arg.contains("catppuccin"))
         );
+    }
+
+    #[test]
+    fn disasm_stepping_and_find_skip_labels_and_wrap() {
+        let rows = vec![
+            DisasmRowData {
+                row_kind: "label",
+                va: 0x401000,
+                byte_len: 0,
+                bytes_hex: String::new(),
+                tokens: Vec::new(),
+                flow: None,
+                plain_text: "main:".into(),
+                comment: None,
+                overlaps_label: false,
+                target_va: None,
+            },
+            DisasmRowData {
+                row_kind: "insn",
+                va: 0x401000,
+                byte_len: 1,
+                bytes_hex: "55".into(),
+                tokens: Vec::new(),
+                flow: None,
+                plain_text: "push rbp".into(),
+                comment: None,
+                overlaps_label: false,
+                target_va: None,
+            },
+            DisasmRowData {
+                row_kind: "insn",
+                va: 0x401001,
+                byte_len: 3,
+                bytes_hex: "48 89 e5".into(),
+                tokens: Vec::new(),
+                flow: None,
+                plain_text: "mov rbp, rsp".into(),
+                comment: None,
+                overlaps_label: false,
+                target_va: None,
+            },
+        ];
+        assert_eq!(step_disasm_va(&rows, 0x401000, 1), Some(0x401001));
+        assert_eq!(step_disasm_va(&rows, 0x401001, -1), Some(0x401000));
+        assert_eq!(step_disasm_va(&rows, 0x401000, -1), None);
+        assert_eq!(count_disasm_matches(&rows, "rbp"), 2);
+        assert_eq!(find_disasm_row(&rows, "rbp", 0, false), 1);
+        assert_eq!(find_disasm_row(&rows, "rbp", 2, false), 2);
+        assert_eq!(find_disasm_row(&rows, "48 89", 0, false), 2);
+        assert_eq!(find_disasm_row(&rows, "push", 2, true), 1);
     }
 }

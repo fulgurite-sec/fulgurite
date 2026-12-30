@@ -1773,7 +1773,7 @@ that are already correct and well-tested are reused.
 
 | Option | Verdict |
 |---|---|
-| **Pure Rust + QML (Qt Quick 6 via `cxx-qt`)** | ✅ Chosen (shipped in M3 / `v0.3.0`). Zero hand-written C++ files, zero browser/WebKit/Electron runtime overhead, compiles to a standalone native binary (`fulg-gui`) on Linux, macOS, and Windows with GPU-accelerated CFG rendering (`QtQuick.Shapes` `Shape.CurveRenderer`) and virtualized Rust `QAbstractListModel`s |
+| **Pure Rust + QML (Qt Quick 6 via `cxx-qt`)** | ✅ Chosen (shipped in M3 / `v0.3.0`). Zero hand-written C++ files, zero browser/WebKit/Electron runtime overhead, compiles to a standalone native binary (`fulgurite`) on Linux, macOS, and Windows with GPU-accelerated CFG rendering (`QtQuick.Shapes` `Shape.CurveRenderer`) and virtualized Rust `QAbstractListModel`s |
 | Tauri v2 + React | ❌ Rejected after M2: relies on WebKitGTK on Linux and introduces web-stack memory/packaging overhead |
 | egui | ⚠️ Very fast, pure Rust, but rich interactive text and accessibility are weaker |
 | Electron | ❌ Rejected: Chromium bundle size and memory footprint |
@@ -1817,9 +1817,9 @@ fulgurite/
 │   ├── fg-store/       # SQLite cache, JSONL user layer       → fg-facts
 │   ├── fg-service/     # the public service API               → everything above
 │   ├── fulgurited/     # gRPC daemon (planned)                → fg-service
-│   ├── fg-cli/         # `fulg`                               → fg-service
+│   ├── fg-cli/         # `fulg` CLI / headless (subscription edition, private repo)
 │   └── fg-py/          # PyO3 bindings (planned)              → fg-service
-├── gui/                # Standalone Rust + QML desktop GUI (`fulg-gui`, cxx-qt / Qt Quick 6)
+├── gui/                # Standalone Rust + QML desktop GUI (`fulgurite`, cxx-qt / Qt Quick 6)
 ├── proto/              # fulgurite.v1 .proto schema (planned)
 ├── catalog/            # Question Mode TOML files (planned)
 └── corpus/             # ground-truth programs + build scripts
@@ -1835,9 +1835,9 @@ Each milestone ends with something usable on its own.
 |---|---|---|
 | **M0: Inspect** *(done)* | ELF + PE loaders, both decoders, `fulg` CLI that replaces `file`/`readelf -h -l -S -d`/`objdump -d`, checksec with evidence, anomaly reports | `fulg` output matches `readelf`/`objdump` on a corpus of system binaries (instruction text normalised); loaders survive 24 h of fuzzing without crashes |
 | **M1: Graph** *(done)* | CFG recovery, seeds, jump tables, no-return, xrefs, fact store v1, SQLite cache | function-boundary recall ≥ 95% on stripped `-O2` gcc/clang corpus; every fact has evidence |
-| **M2: IR** *(done)* | LIR lifters (both arches) + differential CPU testing, MIR, SSA, const-prop, stack tracking, ABI lowering, explain log | lifter differential tests pass on all supported instructions; IL views exposed via `fg-service` and `fulg-gui` |
-| **M3: Native GUI** *(done, v0.3.0)* | Standalone Rust + QML workbench (`fulg-gui`): linear disasm, LIR/MIR/SSA inspector, synced hex, xrefs, facts & evidence, stack frame, GPU CFG graph (3-mode >1,000 blocks), Binary Overview & Checksec, Strings/Symbols, 24 built-in + VS Code themes, live edits/undo/SQLite+JSONL persistence, keybind presets, opt-in zero-PII diagnostics | `qmllint`, unit tests, and clean-environment offscreen `--smoke-test` pass across Linux, macOS, and Windows desktop bundles |
-| **M4: Decompile** | type inference, struct recovery, idioms, structuring, token AST, confidence system v1, pseudocode view in `fulg-gui` (remaining decompiler work originally grouped under M3) | recompile-and-compare passes on ≥ 80% of `-O0` corpus functions, ≥ 60% at `-O2`; calibration ECE tracked |
+| **M2: IR** *(done)* | LIR lifters (both arches) + differential CPU testing, MIR, SSA, const-prop, stack tracking, ABI lowering, explain log | lifter differential tests pass on all supported instructions; IL views exposed via `fg-service` and `fulgurite` |
+| **M3: Native GUI** *(done, v0.3.0)* | Standalone Rust + QML workbench (`fulgurite`): linear disasm, LIR/MIR/SSA inspector, synced hex, xrefs, facts & evidence, stack frame, GPU CFG graph (3-mode >1,000 blocks), Binary Overview & Checksec, Strings/Symbols, 24 built-in + VS Code themes, live edits/undo/SQLite+JSONL persistence, keybind presets, opt-in zero-PII diagnostics | `qmllint`, unit tests, and clean-environment offscreen `--smoke-test` pass across Linux, macOS, and Windows desktop bundles |
+| **M4: Decompile** | type inference, struct recovery, idioms, structuring, token AST, confidence system v1, pseudocode view in `fulgurite` (remaining decompiler work originally grouped under M3) | recompile-and-compare passes on ≥ 80% of `-O0` corpus functions, ≥ 60% at `-O2`; calibration ECE tracked |
 | **M5: Dynamic** | LIR emulator, Linux syscall layer, GDB RSP client (incl. `rr`), traces + index, time-travel UI, observed facts | "who last wrote" queries answered < 100 ms on a 10 M-step trace |
 | **M6: Learn** | Question Mode + starter catalog, Shapes, Explain mode, stack-frame diagram, Explain-why, practice mode, profiles | a beginner answers the starter catalog questions faster with Question Mode than without (usability study) |
 | **M7: Advanced** | symbolic queries, type propagation review, diffing, git collaboration, plugin system, language frontends, deobfuscation passes, AI assistance | journeys B–D (§2) completed end-to-end on test binaries |

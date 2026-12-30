@@ -26,7 +26,7 @@ stays rejected. A **Question Mode** helps beginners know where to look.
 and M3 ("Native GUI") are done. Fulgurite loads ELF and PE files, disassembles and lifts
 x86, x86-64 and AArch64 code into a real-CPU-verified LIR/MIR/SSA intermediate
 representation with stack-frame and ABI analysis, recovers functions and cross-references
-with confidence and evidence, and ships **`fulg-gui`** — a native Rust + QML desktop
+with confidence and evidence, and ships **`fulgurite`** — a native Rust + QML desktop
 workbench with synchronized Disassembly/IR/Hex/Xrefs/Facts views, GPU-rendered CFG
 graphs, Binary Overview & Checksec, 24 built-in + VS Code themes, and live editable
 projects. Across all 4,154 stripped binaries in the 36-configuration corpus, function
@@ -77,14 +77,12 @@ Download the desktop archive for your system from the
 | macOS, Intel | `fulgurite-0.3.0-x86_64-apple-darwin.tar.gz` |
 | Windows x86-64 | `fulgurite-0.3.0-x86_64-pc-windows-msvc.zip` |
 
-Each archive holds **`fulg-gui`** (`Fulgurite.app` on macOS, `fulg-gui.exe` on Windows)
-with a bundled Qt 6.8 runtime, the frozen **v0.2.0 `fulg` CLI** (`fulg.exe` on Windows),
-`LICENSE`, `NOTICE`, and this `README`.
+Each archive holds **`fulgurite`** (`Fulgurite.app` on macOS, `fulgurite.exe` on Windows)
+with a bundled Qt 6.8 runtime, `LICENSE`, `NOTICE`, and this `README`.
 
-**CLI availability starting in v0.3.0:** standalone `fulg` CLI release builds are hidden
-from public releases. Users with a GUI installation may use the bundled `v0.2.0` `fulg`
-CLI; further CLI and headless automation improvements beyond `v0.2.0` are gated behind a
-subscription model.
+**CLI & headless automation:** starting with `v0.3.0`, the CLI and headless automation
+track (`fulgurite-cli`) moves completely to a subscription-licensed edition. Public
+releases ship the desktop GUI (`fulgurite`).
 
 **Verify it.** Every archive has a SHA-256 in `SHA256SUMS`, a cosign signature bundle
 (`.sigstore.json`) made by the release workflow, and a GitHub build-provenance
@@ -101,18 +99,18 @@ gh attestation verify FILE --repo fulgurite-sec/fulgurite
 **Not signed for the operating system.** The macOS binaries are not notarized and the
 Windows binaries have no Authenticode signature, so Gatekeeper and SmartScreen warn the
 first time. On macOS, after verifying the archive, clear the quarantine flag with
-`xattr -dr com.apple.quarantine Fulgurite.app fulg`. On Windows, choose "More info",
+`xattr -dr com.apple.quarantine Fulgurite.app`. On Windows, choose "More info",
 then "Run anyway".
 
 ## Build and run
 
-Core crates require Rust 1.88 or newer. Building `fulg-gui` additionally requires Qt 6.8
+Core crates require Rust 1.88 or newer. Building `fulgurite` additionally requires Qt 6.8
 or newer (Qt Quick, QuickControls2, Shapes, Dialogs, Layouts).
 
 ```sh
 # Desktop GUI (requires Qt 6.8+ and qmake on PATH or via QMAKE)
 cargo build --manifest-path gui/Cargo.toml --release
-./gui/target/release/fulg-gui /bin/ls
+./gui/target/release/fulgurite /bin/ls
 
 # Core workspace
 cargo build --release
@@ -170,8 +168,7 @@ crates/fg-facts     facts: claims, confidence, evidence, the dependency graph
 crates/fg-store     the analysis cache (SQLite) and sorted plain-text JSONL user layer
 crates/fg-analysis  analysis passes: seeds, CFG, xrefs, SSA, stack/ABI, MIR/SCCP, graph layout, strings
 crates/fg-service   the one API every front end uses (disasm, IR, hex, overview, graph, live edits)
-crates/fg-cli       the `fulg` CLI (frozen at v0.2.0 in public releases)
-gui                 standalone Rust + QML desktop workbench (`fulg-gui`, cxx-qt / Qt Quick 6)
+gui                 standalone Rust + QML desktop workbench (`fulgurite`, cxx-qt / Qt Quick 6)
 xtask               repository tasks (layering check, function-recovery scoring)
 tools/arm64         generator of the AArch64 decoder tables
 tools/fuzz          seed corpora for the fuzz targets

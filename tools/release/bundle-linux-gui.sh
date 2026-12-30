@@ -2,10 +2,10 @@
 # SPDX-FileCopyrightText: 2026 MD Naved Raja Khan
 # SPDX-License-Identifier: Apache-2.0
 
-# Bundles the Qt 6 QML modules, platform plugins, and transitive Qt/ICU shared
-# libraries needed by `fulg-gui` into a self-contained portable Linux directory
-# using `$ORIGIN` RUNPATHs and a local `qt.conf` (without bundling glibc,
-# libstdc++, libGL, or libEGL).
+# Bundles the Qt 6 QML modules, platform plugins, transitive Qt/ICU shared
+# libraries, icon, and desktop entry needed by `fulgurite` into a self-contained
+# portable Linux directory using `$ORIGIN` RUNPATHs and a local `qt.conf`
+# (without bundling glibc, libstdc++, libGL, or libEGL).
 #
 # Usage: bash tools/release/bundle-linux-gui.sh <qt_root_dir> <dist_dir>
 
@@ -16,15 +16,36 @@ if [ "$#" -ne 2 ]; then
     exit 2
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 QT_ROOT="$(cd "$1" && pwd)"
 DIST="$(cd "$2" && pwd)"
 
-if [ ! -x "$DIST/fulg-gui" ]; then
-    echo "expected executable at $DIST/fulg-gui" >&2
+if [ ! -x "$DIST/fulgurite" ]; then
+    echo "expected executable at $DIST/fulgurite" >&2
     exit 1
 fi
 
 mkdir -p "$DIST/lib" "$DIST/plugins" "$DIST/qml"
+
+# Copy the official Fulgurite app icon and a ready-to-install .desktop entry.
+if [ -f "$REPO_ROOT/docs/assets/logo-512.png" ]; then
+    cp "$REPO_ROOT/docs/assets/logo-512.png" "$DIST/fulgurite.png"
+    mkdir -p "$DIST/share/icons/hicolor/512x512/apps"
+    cp "$REPO_ROOT/docs/assets/logo-512.png" "$DIST/share/icons/hicolor/512x512/apps/fulgurite.png"
+fi
+
+cat > "$DIST/fulgurite.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Fulgurite
+Comment=Evidence-backed reverse-engineering workbench
+Exec=fulgurite %f
+Icon=fulgurite
+Terminal=false
+Categories=Development;Security;
+StartupWMClass=fulgurite
+EOF
 
 # Copy the QML module trees used by gui/qml/*.qml.
 for mod in QtCore QtQml QtQuick; do
@@ -87,7 +108,7 @@ queue: collections.deque[str] = collections.deque()
 seen_elfs: set[str] = set()
 copied_libs: set[str] = set()
 
-queue.append(os.path.join(dist, "fulg-gui"))
+queue.append(os.path.join(dist, "fulgurite"))
 for sub in ("plugins", "qml"):
     base = os.path.join(dist, sub)
     for root, _, files in os.walk(base):
@@ -114,7 +135,7 @@ while queue:
             queue.append(dst)
 
 # Patch RUNPATHs so everything resolves from $DIST/lib without LD_LIBRARY_PATH.
-set_rpath(os.path.join(dist, "fulg-gui"), "$ORIGIN/lib")
+set_rpath(os.path.join(dist, "fulgurite"), "$ORIGIN/lib")
 for soname in sorted(copied_libs):
     set_rpath(os.path.join(dist_lib, soname), "$ORIGIN")
 
@@ -141,14 +162,14 @@ QmlImports = qml
 Qml2Imports = qml
 EOF
 
-# Confirm fulg-gui no longer references $QT_ROOT anywhere.
-ldd_out="$(env -i PATH=/usr/bin:/bin ldd "$DIST/fulg-gui")"
+# Confirm fulgurite no longer references $QT_ROOT anywhere.
+ldd_out="$(env -i PATH=/usr/bin:/bin ldd "$DIST/fulgurite")"
 echo "$ldd_out"
 if grep -qF "$QT_ROOT" <<< "$ldd_out"; then
-    echo "error: fulg-gui still links against $QT_ROOT" >&2
+    echo "error: fulgurite still links against $QT_ROOT" >&2
     exit 1
 fi
 if grep -q "not found" <<< "$ldd_out"; then
-    echo "error: fulg-gui has unresolved shared libraries" >&2
+    echo "error: fulgurite has unresolved shared libraries" >&2
     exit 1
 fi

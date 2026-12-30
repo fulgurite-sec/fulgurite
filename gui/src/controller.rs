@@ -127,6 +127,10 @@ pub mod qobject {
         #[qproperty(QString, key_nav_forward)]
         #[qproperty(bool, key_nav_back_single_key)]
         #[qproperty(bool, key_xrefs_single_key)]
+        // --- Usability: Error Banner, Recent Files & FileDialog Folder ---
+        #[qproperty(QString, error_banner)]
+        #[qproperty(QString, recent_files_json)]
+        #[qproperty(QString, last_open_folder_url)]
         type AppController = super::AppControllerRust;
 
         #[qsignal]
@@ -329,6 +333,22 @@ pub mod qobject {
             diag_suppressed: bool,
             diag_endpoint: QString,
         ) -> bool;
+
+        /// Dismisses the top error banner.
+        #[qinvokable]
+        fn dismiss_error_banner(self: Pin<&mut AppController>);
+
+        /// Clears all saved recent binary paths.
+        #[qinvokable]
+        fn clear_recent_files(self: Pin<&mut AppController>);
+
+        /// Removes one path from the recent binary list.
+        #[qinvokable]
+        fn remove_recent_file(self: Pin<&mut AppController>, path: QString);
+
+        /// Displays a brief clipboard copy confirmation in the status bar.
+        #[qinvokable]
+        fn notify_copied(self: Pin<&mut AppController>, label: QString);
     }
 
     impl cxx_qt::Threading for AppController {}
@@ -471,6 +491,10 @@ pub struct AppControllerRust {
     key_nav_back_single_key: bool,
     key_xrefs_single_key: bool,
 
+    error_banner: QString,
+    recent_files_json: QString,
+    last_open_folder_url: QString,
+
     worker: Option<AnalysisWorker>,
     graph_worker: Option<GraphWorker>,
     net: Option<NetWorker>,
@@ -507,6 +531,12 @@ impl Default for AppControllerRust {
             "mir"
         };
         let min_len = cfg.default_string_min_len.clamp(2, 64) as i32;
+        let recent_json = encode_recent_files_json(&cfg.recent_files);
+        let folder_url = cfg
+            .last_open_dir
+            .as_deref()
+            .map(dir_path_to_file_url)
+            .unwrap_or_default();
 
         Self {
             has_binary: false,
@@ -623,6 +653,10 @@ impl Default for AppControllerRust {
             key_nav_forward: QString::from(kb.nav_forward),
             key_nav_back_single_key: KeybindMap::is_single_key(kb.nav_back),
             key_xrefs_single_key: KeybindMap::is_single_key(kb.xrefs),
+
+            error_banner: QString::from(""),
+            recent_files_json: QString::from(recent_json.as_str()),
+            last_open_folder_url: QString::from(folder_url.as_str()),
 
             worker: None,
             graph_worker: None,
@@ -1047,6 +1081,25 @@ impl qobject::AppController {
                 }
                 self.as_mut().set_has_binary(true);
                 self.as_mut().set_is_analyzing(true);
+                self.as_mut().set_error_banner(QString::from(""));
+                if !self.rust().smoke_test {
+                    let mut recent_json = String::new();
+                    let mut folder_url = String::new();
+                    if let Ok(mut cfg) = hub().config.lock() {
+                        cfg.record_recent_file(&info.full_path);
+                        let _ = cfg.save(&GuiConfig::default_path());
+                        recent_json = encode_recent_files_json(&cfg.recent_files);
+                        folder_url = cfg
+                            .last_open_dir
+                            .as_deref()
+                            .map(dir_path_to_file_url)
+                            .unwrap_or_default();
+                    }
+                    self.as_mut()
+                        .set_recent_files_json(QString::from(recent_json.as_str()));
+                    self.as_mut()
+                        .set_last_open_folder_url(QString::from(folder_url.as_str()));
+                }
                 self.as_mut().set_strings_busy(true);
                 self.as_mut()
                     .set_strings_status(QString::from("Scanning strings..."));
@@ -1304,6 +1357,8 @@ impl qobject::AppController {
                 }
                 self.as_mut().set_is_analyzing(false);
                 self.as_mut()
+                    .set_error_banner(QString::from(message.as_str()));
+                self.as_mut()
                     .set_status_text(QString::from(message.as_str()));
                 push_console("err", message);
                 self.as_mut().console_updated();
@@ -1368,6 +1423,7 @@ impl qobject::AppController {
         self.as_mut().set_graph_status_banner(QString::from(""));
         self.as_mut().graph_updated();
         self.as_mut().sync_nav_flags();
+        self.as_mut().set_error_banner(QString::from(""));
         self.as_mut().set_is_analyzing(true);
         self.as_mut()
             .set_status_text(QString::from(format!("Opening {path_str}...").as_str()));
@@ -2105,6 +2161,67 @@ impl qobject::AppController {
         push_console("ok", "Saved GUI settings");
         self.as_mut().console_updated();
         true
+    }
+
+    pub fn dismiss_error_banner(mut self: Pin<&mut Self>) {
+        self.as_mut().set_error_banner(QString::from(""));
+    }
+
+    pub fn clear_recent_files(mut self: Pin<&mut Self>) {
+        if let Ok(mut cfg) = hub().config.lock() {
+            cfg.recent_files.clear();
+            if !self.rust().smoke_test {
+                let _ = cfg.save(&GuiConfig::default_path());
+            }
+        }
+        self.as_mut().set_recent_files_json(QString::from("[]"));
+    }
+
+    pub fn remove_recent_file(mut self: Pin<&mut Self>, path: QString) {
+        let target = path.to_string();
+        let mut recent_json = "[]".to_string();
+        if let Ok(mut cfg) = hub().config.lock() {
+            cfg.recent_files.retain(|p| p != &target);
+            if !self.rust().smoke_test {
+                let _ = cfg.save(&GuiConfig::default_path());
+            }
+            recent_json = encode_recent_files_json(&cfg.recent_files);
+        }
+        self.as_mut()
+            .set_recent_files_json(QString::from(recent_json.as_str()));
+    }
+
+    pub fn notify_copied(mut self: Pin<&mut Self>, label: QString) {
+        let lbl = label.to_string();
+        let msg = if lbl.is_empty() {
+            "Copied to clipboard".to_string()
+        } else {
+            format!("Copied {lbl} to clipboard")
+        };
+        self.as_mut().set_status_text(QString::from(msg.as_str()));
+    }
+}
+
+fn encode_recent_files_json(paths: &[String]) -> String {
+    let entries: Vec<serde_json::Value> = paths
+        .iter()
+        .map(|p| {
+            let name = std::path::Path::new(p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(p.as_str());
+            serde_json::json!({ "name": name, "path": p })
+        })
+        .collect();
+    serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into())
+}
+
+fn dir_path_to_file_url(dir: &str) -> String {
+    let norm = dir.replace('\\', "/");
+    if norm.starts_with('/') {
+        format!("file://{norm}")
+    } else {
+        format!("file:///{norm}")
     }
 }
 

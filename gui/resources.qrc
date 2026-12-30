@@ -1,0 +1,7 @@
+<!-- SPDX-FileCopyrightText: 2026 MD Naved Raja Khan -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<RCC>
+  <qresource prefix="/qt/qml/com/fulgurite/gui/assets">
+    <file alias="logo-512.png">../docs/assets/logo-512.png</file>
+  </qresource>
+</RCC>
