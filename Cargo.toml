@@ -5,6 +5,7 @@
 resolver = "3"
 members = [
     "crates/fg-core",
+    "crates/fg-theme",
     "crates/fg-loader",
     "crates/fg-ir",
     "crates/fg-facts",

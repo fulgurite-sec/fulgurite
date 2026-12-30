@@ -505,6 +505,9 @@ pub(crate) fn lift_bytes_into(
     if bitness != 32 && bitness != 64 {
         return 0;
     }
+    if crate::crosses_4gib(bytes) {
+        return lift_bytes_into_aligned(arch_id, bytes, start_va, bitness, b);
+    }
     let mut decoder = Decoder::with_ip(bitness, bytes, start_va.0, crate::DECODER_OPTIONS);
     let mut instr = Instruction::default();
     let mut count = 0usize;
@@ -515,6 +518,38 @@ pub(crate) fn lift_bytes_into(
         }
         b.set_va(Va(instr.ip()));
         lift_instr(arch_id, &instr, bitness, b);
+        count += 1;
+        if instr.flow_control() != FlowControl::Next {
+            break;
+        }
+    }
+    count
+}
+
+fn lift_bytes_into_aligned(
+    arch_id: ArchId,
+    bytes: &[u8],
+    start_va: Va,
+    bitness: u32,
+    b: &mut LirBuilder,
+) -> usize {
+    let mut scratch = crate::AlignedInsn([0u8; crate::MAX_INSN_LEN]);
+    let mut instr = Instruction::default();
+    let mut offset = 0usize;
+    let mut count = 0usize;
+    while offset < bytes.len() {
+        let chunk_len = (bytes.len() - offset).min(crate::MAX_INSN_LEN);
+        scratch.0[..chunk_len].copy_from_slice(&bytes[offset..offset + chunk_len]);
+        let ip = start_va.0.wrapping_add(offset as u64);
+        let mut decoder =
+            Decoder::with_ip(bitness, &scratch.0[..chunk_len], ip, crate::DECODER_OPTIONS);
+        decoder.decode_out(&mut instr);
+        if decoder.last_error() != DecoderError::None {
+            break;
+        }
+        b.set_va(Va(instr.ip()));
+        lift_instr(arch_id, &instr, bitness, b);
+        offset += instr.len();
         count += 1;
         if instr.flow_control() != FlowControl::Next {
             break;
@@ -539,6 +574,9 @@ pub(crate) fn lift_block_into(
     if (bitness != 32 && bitness != 64) || max_insns == 0 {
         return (0, 0);
     }
+    if crate::crosses_4gib(bytes) {
+        return lift_block_into_aligned(arch_id, bytes, start_va, bitness, max_insns, b);
+    }
     let mut decoder = Decoder::with_ip(bitness, bytes, start_va.0, crate::DECODER_OPTIONS);
     let mut instr = Instruction::default();
     let mut count = 0u32;
@@ -559,6 +597,41 @@ pub(crate) fn lift_block_into(
         }
     }
     (count, consumed)
+}
+
+fn lift_block_into_aligned(
+    arch_id: ArchId,
+    bytes: &[u8],
+    start_va: Va,
+    bitness: u32,
+    max_insns: u32,
+    b: &mut LirBuilder,
+) -> (u32, usize) {
+    let mut scratch = crate::AlignedInsn([0u8; crate::MAX_INSN_LEN]);
+    let mut instr = Instruction::default();
+    let mut count = 0u32;
+    let mut offset = 0usize;
+    while count < max_insns && offset < bytes.len() {
+        let chunk_len = (bytes.len() - offset).min(crate::MAX_INSN_LEN);
+        scratch.0[..chunk_len].copy_from_slice(&bytes[offset..offset + chunk_len]);
+        let ip = start_va.0.wrapping_add(offset as u64);
+        let mut decoder =
+            Decoder::with_ip(bitness, &scratch.0[..chunk_len], ip, crate::DECODER_OPTIONS);
+        decoder.decode_out(&mut instr);
+        if decoder.last_error() != DecoderError::None {
+            break;
+        }
+        b.set_va(Va(instr.ip()));
+        if !lift_instr(arch_id, &instr, bitness, b) {
+            break;
+        }
+        offset += instr.len();
+        count += 1;
+        if b.current_block_is_terminated() {
+            break;
+        }
+    }
+    (count, offset)
 }
 
 /// Lifts a single decoded `iced_x86::Instruction` into `b`.
@@ -4296,4 +4369,41 @@ fn emit_intrinsic(instr: &Instruction, bitness: u32, b: &mut LirBuilder) {
         may_trap,
         Width::VOID,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aligned_lift_fallback_matches_fast_path() {
+        // mov eax, edi; add eax, 1; ret
+        let code: &[u8] = &[0x89, 0xf8, 0x83, 0xc0, 0x01, 0xc3];
+        let va = Va(0x401000);
+
+        let mut b_fast = LirBuilder::new(va, Width::W64, fg_core::Endian::Little);
+        let n_fast = lift_bytes_into(ArchId::X86_64, code, va, 64, &mut b_fast);
+        let f_fast = b_fast.finish();
+
+        let mut b_aligned = LirBuilder::new(va, Width::W64, fg_core::Endian::Little);
+        let n_aligned = lift_bytes_into_aligned(ArchId::X86_64, code, va, 64, &mut b_aligned);
+        let f_aligned = b_aligned.finish();
+
+        assert_eq!(n_fast, 3);
+        assert_eq!(n_fast, n_aligned);
+        assert_eq!(f_fast.arena.insts(), f_aligned.arena.insts());
+
+        let mut blk_fast = LirBuilder::new(va, Width::W64, fg_core::Endian::Little);
+        let res_fast = lift_block_into(ArchId::X86_64, code, va, 64, 16, &mut blk_fast);
+        let bf_fast = blk_fast.finish();
+
+        let mut blk_aligned = LirBuilder::new(va, Width::W64, fg_core::Endian::Little);
+        let res_aligned =
+            lift_block_into_aligned(ArchId::X86_64, code, va, 64, 16, &mut blk_aligned);
+        let bf_aligned = blk_aligned.finish();
+
+        assert_eq!(res_fast, (3, code.len()));
+        assert_eq!(res_fast, res_aligned);
+        assert_eq!(bf_fast.arena.insts(), bf_aligned.arena.insts());
+    }
 }
