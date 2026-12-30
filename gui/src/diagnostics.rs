@@ -35,6 +35,15 @@ pub struct GuiConfig {
     /// Optional HTTPS collector endpoint URL (`None` = local preview only).
     #[serde(default)]
     pub diagnostics_endpoint: Option<String>,
+    /// Active keybinding preset (`"fulgurite"`, `"ida"`, `"binja"`, `"ghidra"`).
+    #[serde(default = "default_keybind_preset")]
+    pub keybind_preset: String,
+    /// Default IR inspector tier on startup (`"mir"` or `"lir"`).
+    #[serde(default = "default_ir_tier")]
+    pub default_ir_tier: String,
+    /// Default minimum character length for string scanning (`2..=64`).
+    #[serde(default = "default_string_min_len")]
+    pub default_string_min_len: usize,
 }
 
 fn default_theme_id() -> String {
@@ -45,6 +54,18 @@ fn default_syntax_mode() -> String {
     "intel".to_string()
 }
 
+fn default_keybind_preset() -> String {
+    "fulgurite".to_string()
+}
+
+fn default_ir_tier() -> String {
+    "mir".to_string()
+}
+
+const fn default_string_min_len() -> usize {
+    4
+}
+
 impl Default for GuiConfig {
     fn default() -> Self {
         Self {
@@ -53,6 +74,9 @@ impl Default for GuiConfig {
             diagnostics_prompt_suppressed: false,
             diagnostics_opt_in: false,
             diagnostics_endpoint: None,
+            keybind_preset: default_keybind_preset(),
+            default_ir_tier: default_ir_tier(),
+            default_string_min_len: default_string_min_len(),
         }
     }
 }
@@ -80,7 +104,12 @@ impl GuiConfig {
         let Ok(bytes) = fs::read(path) else {
             return Self::default();
         };
-        serde_json::from_slice::<Self>(&bytes).unwrap_or_default()
+        let mut cfg = serde_json::from_slice::<Self>(&bytes).unwrap_or_default();
+        cfg.default_string_min_len = cfg.default_string_min_len.clamp(2, 64);
+        if cfg.default_ir_tier != "lir" {
+            cfg.default_ir_tier = "mir".to_string();
+        }
+        cfg
     }
 
     /// Atomically persists config to `path` via temp file + `sync_all` + rename.
@@ -341,6 +370,9 @@ mod tests {
         assert_eq!(def.active_theme_id, "fulgurite-obsidian");
         assert_eq!(def.syntax_mode, "intel");
         assert!(def.diagnostics_endpoint.is_none());
+        assert_eq!(def.keybind_preset, "fulgurite");
+        assert_eq!(def.default_ir_tier, "mir");
+        assert_eq!(def.default_string_min_len, 4);
 
         let dir = std::env::temp_dir().join(format!("fg-gui-cfg-test-{}", std::process::id()));
         let path = dir.join("gui.json");
@@ -350,11 +382,31 @@ mod tests {
             diagnostics_prompt_suppressed: true,
             diagnostics_opt_in: true,
             diagnostics_endpoint: Some("https://telemetry.example/v1/report".into()),
+            keybind_preset: "ida".into(),
+            default_ir_tier: "lir".into(),
+            default_string_min_len: 6,
         };
         cfg.save(&path).expect("save config");
         let loaded = GuiConfig::load_or_default(&path);
         assert_eq!(loaded, cfg);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_config_without_step6_fields_deserializes_with_defaults() {
+        let legacy = r#"{
+            "active_theme_id": "nord",
+            "syntax_mode": "att",
+            "diagnostics_prompt_suppressed": true,
+            "diagnostics_opt_in": false,
+            "diagnostics_endpoint": null
+        }"#;
+        let parsed: GuiConfig = serde_json::from_str(legacy).expect("parse legacy gui.json");
+        assert_eq!(parsed.active_theme_id, "nord");
+        assert_eq!(parsed.syntax_mode, "att");
+        assert_eq!(parsed.keybind_preset, "fulgurite");
+        assert_eq!(parsed.default_ir_tier, "mir");
+        assert_eq!(parsed.default_string_min_len, 4);
     }
 
     #[test]

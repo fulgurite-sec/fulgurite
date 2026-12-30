@@ -213,9 +213,136 @@ pub struct GraphSnapshot {
     pub stubs: Vec<GraphStubData>,
 }
 
+/// Summary metadata displayed at the top of the Binary Overview tab.
+#[derive(Clone, Debug, Default)]
+pub struct OverviewSummaryData {
+    pub format_name: String,
+    pub arch_text: String,
+    pub binary_kind: String,
+    pub entry_hex: String,
+    pub file_size_text: String,
+    pub sha256_hex: String,
+    pub build_id: String,
+    pub is_stripped: bool,
+    pub libraries_text: String,
+    pub library_count: i32,
+    pub symbol_count: i32,
+    pub import_count: i32,
+    pub export_count: i32,
+    pub rwx_count: i32,
+    pub anomaly_count: i32,
+    pub function_count_text: String,
+    pub block_count_text: String,
+}
+
+/// One exploit-mitigation check displayed in `MitigationListModel`.
+#[derive(Clone, Debug)]
+pub struct MitigationRowData {
+    pub name: String,
+    pub verdict_label: &'static str,
+    /// `"good"`, `"warn"`, `"bad"`, or `"muted"`.
+    pub verdict_tier: &'static str,
+    pub summary: String,
+    pub why_it_matters: String,
+    pub evidence_text: String,
+    /// First evidence file-offset query (`"off:0x..."`) or empty.
+    pub span_query: String,
+    /// Compact label for the first evidence span (`"0x120 (+4 B)"`) or empty.
+    pub span_label: String,
+}
+
+/// One loader-truth segment or advisory section displayed in `RegionListModel`.
+#[derive(Clone, Debug)]
+pub struct RegionRowData {
+    pub name: String,
+    pub va_hex: String,
+    pub mem_size_text: String,
+    pub file_offset_hex: String,
+    pub file_offset_query: String,
+    pub file_size_text: String,
+    pub perms_text: String,
+    pub is_rwx: bool,
+    pub defined_by_label: String,
+    pub defined_by_query: String,
+}
+
+/// One format header field with file-byte provenance displayed in `HeaderFieldListModel`.
+#[derive(Clone, Debug)]
+pub struct HeaderFieldRowData {
+    pub group: String,
+    pub name: String,
+    pub value: String,
+    pub span_label: String,
+    pub span_query: String,
+}
+
+/// One loader anomaly displayed in `AnomalyListModel`.
+#[derive(Clone, Debug)]
+pub struct AnomalyRowData {
+    pub severity_label: &'static str,
+    /// `"bad"`, `"warn"`, or `"info"`.
+    pub severity_tier: &'static str,
+    pub code: String,
+    pub message: String,
+    pub os_behaviour: String,
+    pub span_label: String,
+    pub span_query: String,
+}
+
+/// Complete Overview snapshot shared from `AnalysisWorker` to Overview models.
+#[derive(Clone, Debug, Default)]
+pub struct OverviewSnapshot {
+    pub summary: OverviewSummaryData,
+    pub mitigations: Vec<MitigationRowData>,
+    pub segments: Vec<RegionRowData>,
+    pub sections: Vec<RegionRowData>,
+    pub headers: Vec<HeaderFieldRowData>,
+    pub anomalies: Vec<AnomalyRowData>,
+}
+
+/// One symbol, import, or export row displayed in `SymbolsListModel`.
+#[derive(Clone, Debug)]
+pub struct SymbolRowData {
+    pub name: String,
+    pub va: u64,
+    pub va_hex: String,
+    pub size: u64,
+    pub size_text: String,
+    pub table_label: &'static str,
+    /// `"import"`, `"export"`, `"func"`, or `"data"`.
+    pub category: &'static str,
+    pub is_import: bool,
+    pub is_export: bool,
+    pub is_func: bool,
+    pub is_static: bool,
+    pub is_dynamic: bool,
+    pub kind_label: &'static str,
+    pub binding_label: &'static str,
+    pub detail: String,
+}
+
+/// One extracted string row displayed in `StringsListModel`.
+#[derive(Clone, Debug)]
+pub struct StringRowData {
+    pub va: u64,
+    pub va_hex: String,
+    pub file_offset_hex: String,
+    pub file_offset_query: String,
+    pub byte_len: u32,
+    pub len_text: String,
+    /// `"ascii"`, `"utf16le"`, or `"utf16be"`.
+    pub encoding_id: &'static str,
+    pub encoding_label: &'static str,
+    pub section: String,
+    pub text: String,
+    pub xref_count: usize,
+    pub first_xref_hex: String,
+}
+
 /// Shared application snapshot read by QML models on the Qt main thread.
 pub struct AppHub {
     pub config: Mutex<GuiConfig>,
+    pub keybind_preset: Mutex<String>,
     pub palette: Mutex<ThemePalette>,
     pub active_theme_id: Mutex<String>,
     pub themes: Mutex<Vec<Theme>>,
@@ -235,6 +362,9 @@ pub struct AppHub {
     pub stack_slots: Mutex<Vec<StackSlotRowData>>,
     pub console_rows: Mutex<Vec<ConsoleRowData>>,
     pub graph_snapshot: Mutex<Option<GraphSnapshot>>,
+    pub overview: Mutex<Option<OverviewSnapshot>>,
+    pub symbols: Mutex<Vec<SymbolRowData>>,
+    pub strings: Mutex<Vec<StringRowData>>,
     pub diagnostics_report: Mutex<DiagnosticReport>,
     pub startup_binary: Mutex<Option<String>>,
     pub smoke_test_mode: Mutex<bool>,
@@ -255,11 +385,13 @@ pub fn hub() -> &'static AppHub {
             .unwrap_or_else(default_theme);
         let themes: Vec<Theme> = registry.list().into_iter().cloned().collect();
 
+        let keybind_preset = config.keybind_preset.clone();
         AppHub {
             active_theme_id: Mutex::new(active.id.clone()),
             palette: Mutex::new(active.palette),
             themes: Mutex::new(themes),
             config: Mutex::new(config),
+            keybind_preset: Mutex::new(keybind_preset),
             store_entries: Mutex::new(Vec::new()),
             functions: Mutex::new(Vec::new()),
             disasm_rows: Mutex::new(Vec::new()),
@@ -276,6 +408,9 @@ pub fn hub() -> &'static AppHub {
             stack_slots: Mutex::new(Vec::new()),
             console_rows: Mutex::new(Vec::new()),
             graph_snapshot: Mutex::new(None),
+            overview: Mutex::new(None),
+            symbols: Mutex::new(Vec::new()),
+            strings: Mutex::new(Vec::new()),
             diagnostics_report: Mutex::new(DiagnosticReport::empty_preview()),
             startup_binary: Mutex::new(None),
             smoke_test_mode: Mutex::new(false),

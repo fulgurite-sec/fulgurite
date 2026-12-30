@@ -19,6 +19,7 @@ Rectangle {
     signal openPalette()
     signal openThemes()
     signal openDiagnostics()
+    signal openSettings()
 
     color: theme.bgElevated
 
@@ -133,7 +134,7 @@ Rectangle {
             implicitHeight: 32
             text: "Th"
             ToolTip.visible: hovered
-            ToolTip.text: "Themes & VS Code Store (Ctrl+,)"
+            ToolTip.text: "Themes & VS Code Store"
             onClicked: rail.openThemes()
             background: Rectangle {
                 color: parent.hovered ? theme.bgHover : "transparent"
@@ -144,6 +145,28 @@ Rectangle {
                 color: theme.textSecondary
                 font.family: Theme.fontMono
                 font.pixelSize: 11
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
+        Button {
+            Layout.alignment: Qt.AlignHCenter
+            implicitWidth: 32
+            implicitHeight: 32
+            text: "Cfg"
+            ToolTip.visible: hovered
+            ToolTip.text: "Settings & Keybind Presets (Ctrl+,)"
+            onClicked: rail.openSettings()
+            background: Rectangle {
+                color: parent.hovered ? theme.bgHover : "transparent"
+                radius: Theme.radiusSm
+            }
+            contentItem: Text {
+                text: parent.text
+                color: theme.textSecondary
+                font.family: Theme.fontMono
+                font.pixelSize: 10
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }

@@ -22,6 +22,10 @@ fn main() {
                 "qml/CfgGraphView.qml",
                 "qml/BasicBlockCard.qml",
                 "qml/GraphMinimap.qml",
+                "qml/OverviewTab.qml",
+                "qml/StringsPane.qml",
+                "qml/SymbolsPane.qml",
+                "qml/SettingsDialog.qml",
                 "qml/CommandPalette.qml",
                 "qml/ThemeStoreDialog.qml",
                 "qml/DiagnosticsPrompt.qml",
@@ -36,6 +40,8 @@ fn main() {
         "src/xrefs_model.rs",
         "src/facts_model.rs",
         "src/graph_model.rs",
+        "src/overview_model.rs",
+        "src/strings_model.rs",
         "src/controller.rs",
     ])
     .build();

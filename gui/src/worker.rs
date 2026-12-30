@@ -12,8 +12,11 @@ use crate::highlight::{
 use crate::http::NativeHttpTransport;
 use crate::hub::{
     FactSlotRowData, FunctionRowData, GraphBlockData, GraphEdgeData, GraphLineData, GraphSnapshot,
-    GraphStubData, HexRowData, HexSelection, StackSlotRowData, XrefRowData, format_bytes, hub,
+    GraphStubData, HexRowData, HexSelection, OverviewSnapshot, StackSlotRowData, StringRowData,
+    SymbolRowData, XrefRowData, format_bytes, hub,
 };
+use crate::overview_model::{build_overview_snapshot, build_symbol_rows};
+use crate::strings_model::build_string_rows;
 use fg_service::Session;
 use fg_service::core::{Bitness, FileOffset, Va};
 use fg_service::disasm::Options as DisasmOptions;
@@ -24,6 +27,7 @@ use fg_service::graph::{
 };
 use fg_service::ir::{Flow, IrOptions, IrStackReport, IrTarget, Syntax, Tier};
 use fg_service::loader::{Format, Mitigation, Verdict as MitVerdict};
+use fg_service::strings::StringScanOptions;
 use fg_service::xrefs::{XrefKind, XrefLine, XrefTarget};
 use fg_theme::Theme;
 use fg_theme::openvsx::{OpenVsxEntry, OpenVsxSearchParams, install_from_entry, search};
@@ -71,6 +75,8 @@ pub struct BinaryOpenedInfo {
     pub relro_label: &'static str,
     pub relro_level: &'static str,
     pub canary_level: &'static str,
+    pub overview: Box<OverviewSnapshot>,
+    pub symbols: Vec<SymbolRowData>,
 }
 
 /// Full analysis summary emitted once function recovery completes.
@@ -173,6 +179,7 @@ pub enum WorkerCmd {
         syntax: Syntax,
         ir_cfg: GuiIrConfig,
         xref_scope_cursor: bool,
+        string_min_len: usize,
         generation: u64,
     },
     SelectFunction {
@@ -274,6 +281,11 @@ pub enum WorkerCmd {
     SaveProject {
         generation: u64,
     },
+    ScanStrings {
+        min_len: usize,
+        include_executable: bool,
+        generation: u64,
+    },
 }
 
 /// Events emitted by the background analysis worker.
@@ -281,6 +293,13 @@ pub enum WorkerCmd {
 pub enum WorkerEvent {
     BinaryOpened(BinaryOpenedInfo),
     AnalysisReady(AnalysisReadyInfo),
+    StringsReady {
+        generation: u64,
+        strings: Vec<StringRowData>,
+        min_len: usize,
+        include_executable: bool,
+        elapsed_ms: u64,
+    },
     FunctionLoaded(FunctionLoadedInfo),
     CursorInspected(CursorInspectInfo),
     HexWindowLoaded {
@@ -471,6 +490,7 @@ impl AnalysisWorker {
                             syntax,
                             ir_cfg,
                             xref_scope_cursor,
+                            string_min_len,
                             generation,
                         } => {
                             if gen_ref.load(Ordering::Acquire) != generation {
@@ -483,6 +503,8 @@ impl AnalysisWorker {
                                 Ok(sess) => {
                                     let sess = Arc::new(sess);
                                     let ov = sess.overview();
+                                    let overview_snap = Box::new(build_overview_snapshot(&ov));
+                                    let symbols = build_symbol_rows(sess.binary());
                                     let binary_name = path
                                         .file_name()
                                         .and_then(|n| n.to_str())
@@ -515,6 +537,8 @@ impl AnalysisWorker {
                                         relro_label,
                                         relro_level: mit_level(&ov.mitigations.relro),
                                         canary_level: mit_level(&ov.mitigations.canary),
+                                        overview: overview_snap,
+                                        symbols,
                                     }));
 
                                     let (persistence_status, cache_note) =
@@ -620,6 +644,23 @@ impl AnalysisWorker {
                                                     insp_ref.load(Ordering::Acquire),
                                                 );
                                                 on_event(WorkerEvent::FunctionLoaded(loaded));
+                                            }
+                                            if gen_ref.load(Ordering::Acquire) == generation {
+                                                let st0 = Instant::now();
+                                                let min_len = string_min_len.clamp(2, 64);
+                                                let opts = StringScanOptions {
+                                                    min_len,
+                                                    include_executable: false,
+                                                    ..StringScanOptions::default()
+                                                };
+                                                let strings = build_string_rows(sess.strings(&opts));
+                                                on_event(WorkerEvent::StringsReady {
+                                                    generation,
+                                                    strings,
+                                                    min_len,
+                                                    include_executable: false,
+                                                    elapsed_ms: st0.elapsed().as_millis() as u64,
+                                                });
                                             }
                                         }
                                         Err(e) => {
@@ -1255,6 +1296,28 @@ impl AnalysisWorker {
                                     message: format!("Save project failed: {e}"),
                                 }),
                             }
+                        }
+                        WorkerCmd::ScanStrings {
+                            min_len,
+                            include_executable,
+                            generation,
+                        } => {
+                            let Some(ref sess) = session else { continue };
+                            let st0 = Instant::now();
+                            let clamped = min_len.clamp(2, 64);
+                            let opts = StringScanOptions {
+                                min_len: clamped,
+                                include_executable,
+                                ..StringScanOptions::default()
+                            };
+                            let strings = build_string_rows(sess.strings(&opts));
+                            on_event(WorkerEvent::StringsReady {
+                                generation,
+                                strings,
+                                min_len: clamped,
+                                include_executable,
+                                elapsed_ms: st0.elapsed().as_millis() as u64,
+                            });
                         }
                     }
                 }
