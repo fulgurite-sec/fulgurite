@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `AppController` QObject: orchestrates binary loading, background analysis,
-//! function/VA navigation with Back/Forward history, Disasm↔IR cursor sync,
-//! syntax & IR mode toggles, and the startup Anonymous Diagnostics prompt.
+//! function/VA navigation with Back/Forward history, Disasm↔IR↔Hex↔Facts sync,
+//! live edits (Rename, Comment, Reject) with Undo/Redo & persistence, and the
+//! startup Anonymous Diagnostics prompt.
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -29,6 +30,7 @@ pub mod qobject {
         #[qproperty(QString, function_header)]
         #[qproperty(QString, selected_function_hex)]
         #[qproperty(QString, cursor_va_hex)]
+        #[qproperty(QString, cursor_location_label)]
         #[qproperty(QString, status_text)]
         #[qproperty(QString, syntax_mode)]
         #[qproperty(QString, ir_tier)]
@@ -39,6 +41,39 @@ pub mod qobject {
         #[qproperty(QString, conv_badge)]
         #[qproperty(bool, can_go_back)]
         #[qproperty(bool, can_go_forward)]
+        // --- Live Edits & Persistence ---
+        #[qproperty(i32, unsaved_edits)]
+        #[qproperty(bool, can_undo)]
+        #[qproperty(bool, can_redo)]
+        #[qproperty(QString, persistence_status)]
+        // --- Xrefs ---
+        #[qproperty(QString, xref_scope)]
+        #[qproperty(QString, xref_target_label)]
+        #[qproperty(i32, xref_in_count)]
+        // --- Winning Fact ---
+        #[qproperty(QString, winning_slot)]
+        #[qproperty(QString, winning_claim)]
+        #[qproperty(QString, winning_pass)]
+        #[qproperty(QString, winning_status)]
+        #[qproperty(QString, winning_conf_text)]
+        #[qproperty(QString, winning_conf_tier)]
+        #[qproperty(QString, winning_evidence)]
+        #[qproperty(bool, can_reject_current)]
+        // --- Instruction Provenance ---
+        #[qproperty(QString, prov_va_hex)]
+        #[qproperty(QString, prov_section)]
+        #[qproperty(QString, prov_file_offset)]
+        #[qproperty(QString, prov_block)]
+        #[qproperty(QString, prov_sp_delta)]
+        #[qproperty(QString, prov_mir_ops)]
+        #[qproperty(QString, prov_reads)]
+        #[qproperty(QString, prov_writes)]
+        #[qproperty(QString, prov_current_name)]
+        #[qproperty(QString, prov_current_comment)]
+        // --- Stack Frame ---
+        #[qproperty(QString, stack_summary_text)]
+        #[qproperty(QString, stack_cfa_status)]
+        #[qproperty(bool, stack_balanced)]
         // --- Anonymous Diagnostics Prompt ---
         #[qproperty(bool, show_diagnostics_prompt)]
         #[qproperty(bool, diagnostics_opt_in)]
@@ -58,6 +93,21 @@ pub mod qobject {
         fn ir_updated(self: Pin<&mut AppController>);
 
         #[qsignal]
+        fn hex_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
+        fn xrefs_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
+        fn facts_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
+        fn stack_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
+        fn console_updated(self: Pin<&mut AppController>);
+
+        #[qsignal]
         fn cursor_synced(self: Pin<&mut AppController>, va_hex: QString);
 
         #[qsignal]
@@ -71,7 +121,7 @@ pub mod qobject {
         #[qinvokable]
         fn select_function(self: Pin<&mut AppController>, entry_hex: QString);
 
-        /// Moves cursor to `va_hex` within the current view (syncing Disasm <-> IR).
+        /// Moves cursor to `va_hex` within the current view (syncing Disasm <-> IR <-> Hex <-> Facts).
         #[qinvokable]
         fn sync_cursor(self: Pin<&mut AppController>, va_hex: QString);
 
@@ -111,6 +161,46 @@ pub mod qobject {
         #[qinvokable]
         fn toggle_ir_origins(self: Pin<&mut AppController>);
 
+        /// Switches Xref scope between `"function"` and `"cursor"`.
+        #[qinvokable]
+        fn set_xref_scope_mode(self: Pin<&mut AppController>, scope: QString);
+
+        /// Shifts Hex View one page backward (512 bytes).
+        #[qinvokable]
+        fn hex_page_prev(self: Pin<&mut AppController>);
+
+        /// Shifts Hex View one page forward (512 bytes).
+        #[qinvokable]
+        fn hex_page_next(self: Pin<&mut AppController>);
+
+        /// Jumps Hex View to a virtual address (`0x...`) or file offset (`off:0x...`).
+        #[qinvokable]
+        fn hex_goto(self: Pin<&mut AppController>, query: QString);
+
+        /// Assigns a human symbol name to `va_hex` (`N`).
+        #[qinvokable]
+        fn rename_at(self: Pin<&mut AppController>, va_hex: QString, new_name: QString);
+
+        /// Sets or clears (when empty) an inline analyst comment at `va_hex` (`;`).
+        #[qinvokable]
+        fn set_comment_at(self: Pin<&mut AppController>, va_hex: QString, text: QString);
+
+        /// Stickily rejects `IsFunction(entry_hex)` and re-projects the CFG.
+        #[qinvokable]
+        fn reject_function_at(self: Pin<&mut AppController>, entry_hex: QString);
+
+        /// Undoes the most recent edit (`Ctrl+Z`).
+        #[qinvokable]
+        fn undo_edit(self: Pin<&mut AppController>);
+
+        /// Redoes the most recently undone edit (`Ctrl+Shift+Z`).
+        #[qinvokable]
+        fn redo_edit(self: Pin<&mut AppController>);
+
+        /// Saves SQLite analysis cache + sorted JSONL user edits (`Ctrl+S`).
+        #[qinvokable]
+        fn save_project(self: Pin<&mut AppController>);
+
         /// User chose "Yes, Share Anonymous Stats" in the startup diagnostics prompt.
         #[qinvokable]
         fn accept_diagnostics(self: Pin<&mut AppController>);
@@ -133,10 +223,11 @@ pub mod qobject {
 }
 
 use crate::diagnostics::GuiConfig;
-use crate::hub::{format_bytes, hub};
+use crate::hub::{HexSelection, format_bytes, hub, push_console};
 use crate::theme_bridge::strip_file_url;
 use crate::worker::{
-    AnalysisWorker, GuiIrConfig, NetCmd, NetEvent, NetWorker, WorkerCmd, WorkerEvent,
+    AnalysisWorker, CursorInspectInfo, EditStateInfo, FunctionLoadedInfo, GuiIrConfig, NetCmd,
+    NetEvent, NetWorker, StackFrameInfo, WorkerCmd, WorkerEvent,
 };
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -145,6 +236,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 const MAX_NAV_HISTORY: usize = 256;
+const HEX_PAGE_STEP: u64 = 512;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct NavEntry {
@@ -166,6 +258,7 @@ pub struct AppControllerRust {
     function_header: QString,
     selected_function_hex: QString,
     cursor_va_hex: QString,
+    cursor_location_label: QString,
     status_text: QString,
     syntax_mode: QString,
     ir_tier: QString,
@@ -176,6 +269,39 @@ pub struct AppControllerRust {
     conv_badge: QString,
     can_go_back: bool,
     can_go_forward: bool,
+
+    unsaved_edits: i32,
+    can_undo: bool,
+    can_redo: bool,
+    persistence_status: QString,
+
+    xref_scope: QString,
+    xref_target_label: QString,
+    xref_in_count: i32,
+
+    winning_slot: QString,
+    winning_claim: QString,
+    winning_pass: QString,
+    winning_status: QString,
+    winning_conf_text: QString,
+    winning_conf_tier: QString,
+    winning_evidence: QString,
+    can_reject_current: bool,
+
+    prov_va_hex: QString,
+    prov_section: QString,
+    prov_file_offset: QString,
+    prov_block: QString,
+    prov_sp_delta: QString,
+    prov_mir_ops: QString,
+    prov_reads: QString,
+    prov_writes: QString,
+    prov_current_name: QString,
+    prov_current_comment: QString,
+
+    stack_summary_text: QString,
+    stack_cfa_status: QString,
+    stack_balanced: bool,
 
     show_diagnostics_prompt: bool,
     diagnostics_opt_in: bool,
@@ -220,6 +346,7 @@ impl Default for AppControllerRust {
             function_header: QString::from("Disassembly"),
             selected_function_hex: QString::from(""),
             cursor_va_hex: QString::from(""),
+            cursor_location_label: QString::from(""),
             status_text: QString::from("Open an ELF or PE binary to begin (Ctrl+O)"),
             syntax_mode: QString::from(cfg.syntax_mode.as_str()),
             ir_tier: QString::from("mir"),
@@ -230,6 +357,39 @@ impl Default for AppControllerRust {
             conv_badge: QString::from(""),
             can_go_back: false,
             can_go_forward: false,
+
+            unsaved_edits: 0,
+            can_undo: false,
+            can_redo: false,
+            persistence_status: QString::from("SQLite cache ready · JSONL user layer ready"),
+
+            xref_scope: QString::from("function"),
+            xref_target_label: QString::from(""),
+            xref_in_count: 0,
+
+            winning_slot: QString::from(""),
+            winning_claim: QString::from(""),
+            winning_pass: QString::from("—"),
+            winning_status: QString::from("—"),
+            winning_conf_text: QString::from("—"),
+            winning_conf_tier: QString::from("guess"),
+            winning_evidence: QString::from(""),
+            can_reject_current: false,
+
+            prov_va_hex: QString::from(""),
+            prov_section: QString::from("—"),
+            prov_file_offset: QString::from("—"),
+            prov_block: QString::from("—"),
+            prov_sp_delta: QString::from("—"),
+            prov_mir_ops: QString::from("—"),
+            prov_reads: QString::from("—"),
+            prov_writes: QString::from("—"),
+            prov_current_name: QString::from(""),
+            prov_current_comment: QString::from(""),
+
+            stack_summary_text: QString::from("No stack frame analyzed"),
+            stack_cfa_status: QString::from("—"),
+            stack_balanced: true,
 
             show_diagnostics_prompt: !smoke_test && !cfg.diagnostics_prompt_suppressed,
             diagnostics_opt_in: cfg.diagnostics_opt_in,
@@ -313,6 +473,10 @@ impl qobject::AppController {
         }
     }
 
+    fn is_xref_scope_cursor(&self) -> bool {
+        self.xref_scope().to_string() == "cursor"
+    }
+
     fn push_history(mut self: Pin<&mut Self>) {
         let cur = NavEntry {
             function_entry: self.rust().selected_function_va,
@@ -341,12 +505,152 @@ impl qobject::AppController {
         self.as_mut().set_can_go_forward(fwd);
     }
 
+    fn apply_stack_info(mut self: Pin<&mut Self>, stack: StackFrameInfo) {
+        if let Ok(mut guard) = hub().stack_slots.lock() {
+            *guard = stack.slots;
+        }
+        self.as_mut()
+            .set_stack_summary_text(QString::from(stack.summary_text.as_str()));
+        self.as_mut()
+            .set_stack_cfa_status(QString::from(stack.cfa_status.as_str()));
+        self.as_mut().set_stack_balanced(stack.balanced);
+        self.as_mut().stack_updated();
+    }
+
+    fn apply_cursor_inspect(mut self: Pin<&mut Self>, info: CursorInspectInfo) {
+        let in_count = info.xrefs_in.len() as i32;
+        if let Ok(mut g) = hub().hex_rows.lock() {
+            *g = info.hex_rows;
+        }
+        if let Ok(mut g) = hub().hex_window_start.lock() {
+            *g = info.hex_window_start;
+        }
+        if let Ok(mut g) = hub().hex_selection.lock() {
+            *g = info.hex_selection;
+        }
+        if let Ok(mut g) = hub().xrefs_in.lock() {
+            *g = info.xrefs_in;
+        }
+        if let Ok(mut g) = hub().xrefs_out.lock() {
+            *g = info.xrefs_out;
+        }
+        if let Ok(mut g) = hub().fact_slots.lock() {
+            *g = info.fact_slots;
+        }
+
+        self.as_mut().set_xref_in_count(in_count);
+        self.as_mut()
+            .set_xref_target_label(QString::from(info.xref_target_label.as_str()));
+        self.as_mut()
+            .set_winning_slot(QString::from(info.winning_fact.slot.as_str()));
+        self.as_mut()
+            .set_winning_claim(QString::from(info.winning_fact.claim.as_str()));
+        self.as_mut()
+            .set_winning_pass(QString::from(info.winning_fact.pass.as_str()));
+        self.as_mut()
+            .set_winning_status(QString::from(info.winning_fact.status.as_str()));
+        self.as_mut()
+            .set_winning_conf_text(QString::from(info.winning_fact.conf_text.as_str()));
+        self.as_mut()
+            .set_winning_conf_tier(QString::from(info.winning_fact.conf_tier));
+        self.as_mut()
+            .set_winning_evidence(QString::from(info.winning_fact.evidence.as_str()));
+        self.as_mut()
+            .set_can_reject_current(info.winning_fact.can_reject);
+
+        self.as_mut()
+            .set_prov_va_hex(QString::from(info.provenance.va_hex.as_str()));
+        self.as_mut().set_cursor_location_label(QString::from(
+            info.provenance.cursor_location_label.as_str(),
+        ));
+        self.as_mut()
+            .set_prov_section(QString::from(info.provenance.section_text.as_str()));
+        self.as_mut()
+            .set_prov_file_offset(QString::from(info.provenance.file_offset_text.as_str()));
+        self.as_mut()
+            .set_prov_block(QString::from(info.provenance.block_text.as_str()));
+        self.as_mut()
+            .set_prov_sp_delta(QString::from(info.provenance.sp_delta_text.as_str()));
+        self.as_mut()
+            .set_prov_mir_ops(QString::from(info.provenance.mir_ops_text.as_str()));
+        self.as_mut()
+            .set_prov_reads(QString::from(info.provenance.reads_text.as_str()));
+        self.as_mut()
+            .set_prov_writes(QString::from(info.provenance.writes_text.as_str()));
+        self.as_mut()
+            .set_prov_current_name(QString::from(info.provenance.current_name.as_str()));
+        self.as_mut()
+            .set_prov_current_comment(QString::from(info.provenance.current_comment.as_str()));
+
+        self.as_mut().hex_updated();
+        self.as_mut().xrefs_updated();
+        self.as_mut().facts_updated();
+    }
+
+    fn apply_function_loaded(mut self: Pin<&mut Self>, info: FunctionLoadedInfo) {
+        if let Ok(mut guard) = hub().disasm_rows.lock() {
+            *guard = info.disasm_rows;
+        }
+        if let Ok(mut guard) = hub().ir_rows.lock() {
+            *guard = info.ir_rows;
+        }
+        if let Ok(mut guard) = hub().selected_function_va.lock() {
+            *guard = info.function_entry;
+        }
+        if let Ok(mut guard) = hub().cursor_va.lock() {
+            *guard = info.cursor_va;
+        }
+        {
+            let mut r = self.as_mut().rust_mut();
+            r.selected_function_va = info.function_entry;
+            r.cursor_va = info.cursor_va;
+        }
+        let fn_hex = if info.function_entry != 0 {
+            format!("0x{:x}", info.function_entry)
+        } else {
+            String::new()
+        };
+        let cur_hex = format!("0x{:x}", info.cursor_va);
+        self.as_mut()
+            .set_function_header(QString::from(info.function_name.as_str()));
+        self.as_mut()
+            .set_selected_function_hex(QString::from(fn_hex.as_str()));
+        self.as_mut()
+            .set_cursor_va_hex(QString::from(cur_hex.as_str()));
+        self.as_mut()
+            .set_ir_stats_badge(QString::from(info.ir_stats_badge.as_str()));
+        self.as_mut()
+            .set_conv_badge(QString::from(info.conv_badge.as_str()));
+        self.as_mut().disasm_updated();
+        self.as_mut().ir_updated();
+        self.as_mut().apply_stack_info(info.stack);
+        self.as_mut().apply_cursor_inspect(info.inspect);
+        self.as_mut().cursor_synced(QString::from(cur_hex.as_str()));
+    }
+
+    fn apply_edit_state(mut self: Pin<&mut Self>, st: EditStateInfo) {
+        self.as_mut().set_can_undo(st.can_undo);
+        self.as_mut().set_can_redo(st.can_redo);
+        self.as_mut().set_unsaved_edits(st.unsaved_edits);
+        self.as_mut()
+            .set_persistence_status(QString::from(st.persistence_status.as_str()));
+        self.as_mut()
+            .set_status_text(QString::from(st.console_msg.as_str()));
+        push_console(st.console_level, st.console_msg);
+        self.as_mut().console_updated();
+    }
+
     fn handle_worker_event(mut self: Pin<&mut Self>, event: WorkerEvent) {
         let latest_gen = self
             .rust()
             .worker
             .as_ref()
             .map_or(0, AnalysisWorker::current_generation);
+        let latest_insp = self
+            .rust()
+            .worker
+            .as_ref()
+            .map_or(0, AnalysisWorker::current_inspect_generation);
 
         match event {
             WorkerEvent::BinaryOpened(info) => {
@@ -355,6 +659,9 @@ impl qobject::AppController {
                 }
                 self.as_mut().set_has_binary(true);
                 self.as_mut().set_is_analyzing(true);
+                self.as_mut().set_unsaved_edits(0);
+                self.as_mut().set_can_undo(false);
+                self.as_mut().set_can_redo(false);
                 self.as_mut()
                     .set_binary_name(QString::from(info.binary_name.as_str()));
                 self.as_mut()
@@ -393,6 +700,8 @@ impl qobject::AppController {
                 self.as_mut()
                     .set_diagnostics_preview_json(QString::from(preview_json.as_str()));
                 self.as_mut().set_is_analyzing(false);
+                self.as_mut()
+                    .set_persistence_status(QString::from(info.persistence_status.as_str()));
                 self.as_mut().set_status_text(QString::from(
                     format!(
                         "Analysis complete ({:.2}s) · {} functions · {} blocks · {}",
@@ -403,6 +712,8 @@ impl qobject::AppController {
                     )
                     .as_str(),
                 ));
+                push_console("ok", info.console_msg);
+                self.as_mut().console_updated();
                 self.as_mut().functions_updated();
                 self.as_mut().maybe_send_diagnostics(&preview_json);
             }
@@ -410,46 +721,36 @@ impl qobject::AppController {
                 if info.generation != latest_gen {
                     return;
                 }
-                if let Ok(mut guard) = hub().disasm_rows.lock() {
-                    *guard = info.disasm_rows;
-                }
-                if let Ok(mut guard) = hub().ir_rows.lock() {
-                    *guard = info.ir_rows;
-                }
-                if let Ok(mut guard) = hub().selected_function_va.lock() {
-                    *guard = info.function_entry;
-                }
-                if let Ok(mut guard) = hub().cursor_va.lock() {
-                    *guard = info.cursor_va;
-                }
-                {
-                    let mut r = self.as_mut().rust_mut();
-                    r.selected_function_va = info.function_entry;
-                    r.cursor_va = info.cursor_va;
-                }
-                let fn_hex = if info.function_entry != 0 {
-                    format!("0x{:x}", info.function_entry)
-                } else {
-                    String::new()
-                };
-                let cur_hex = format!("0x{:x}", info.cursor_va);
-                self.as_mut()
-                    .set_function_header(QString::from(info.function_name.as_str()));
-                self.as_mut()
-                    .set_selected_function_hex(QString::from(fn_hex.as_str()));
-                self.as_mut()
-                    .set_cursor_va_hex(QString::from(cur_hex.as_str()));
-                self.as_mut()
-                    .set_ir_stats_badge(QString::from(info.ir_stats_badge.as_str()));
-                self.as_mut()
-                    .set_conv_badge(QString::from(info.conv_badge.as_str()));
-                self.as_mut().disasm_updated();
-                self.as_mut().ir_updated();
-                self.as_mut().cursor_synced(QString::from(cur_hex.as_str()));
-
+                self.as_mut().apply_function_loaded(info);
                 if self.rust().smoke_test {
                     self.as_mut().smoke_test_finished();
                 }
+            }
+            WorkerEvent::CursorInspected(info) => {
+                if info.inspect_gen != latest_insp {
+                    return;
+                }
+                self.as_mut().apply_cursor_inspect(info);
+            }
+            WorkerEvent::HexWindowLoaded {
+                inspect_gen,
+                rows,
+                window_start,
+                selection,
+            } => {
+                if inspect_gen != latest_insp {
+                    return;
+                }
+                if let Ok(mut g) = hub().hex_rows.lock() {
+                    *g = rows;
+                }
+                if let Ok(mut g) = hub().hex_window_start.lock() {
+                    *g = window_start;
+                }
+                if let Ok(mut g) = hub().hex_selection.lock() {
+                    *g = selection;
+                }
+                self.as_mut().hex_updated();
             }
             WorkerEvent::DisasmOnlyLoaded {
                 generation,
@@ -472,6 +773,7 @@ impl qobject::AppController {
                 ir_rows,
                 ir_stats_badge,
                 conv_badge,
+                stack,
             } => {
                 if generation != latest_gen {
                     return;
@@ -484,6 +786,36 @@ impl qobject::AppController {
                 self.as_mut()
                     .set_conv_badge(QString::from(conv_badge.as_str()));
                 self.as_mut().ir_updated();
+                self.as_mut().apply_stack_info(stack);
+            }
+            WorkerEvent::EditApplied {
+                generation,
+                functions,
+                loaded,
+                edit_state,
+            } => {
+                if generation != latest_gen {
+                    return;
+                }
+                if let Some(fns) = functions {
+                    if let Ok(mut guard) = hub().functions.lock() {
+                        *guard = fns;
+                    }
+                    self.as_mut().functions_updated();
+                }
+                if let Some(info) = loaded {
+                    self.as_mut().apply_function_loaded(info);
+                }
+                self.as_mut().apply_edit_state(edit_state);
+            }
+            WorkerEvent::ProjectSaved {
+                generation,
+                edit_state,
+            } => {
+                if generation != latest_gen {
+                    return;
+                }
+                self.as_mut().apply_edit_state(edit_state);
             }
             WorkerEvent::StatusError {
                 generation,
@@ -495,6 +827,8 @@ impl qobject::AppController {
                 self.as_mut().set_is_analyzing(false);
                 self.as_mut()
                     .set_status_text(QString::from(message.as_str()));
+                push_console("err", message);
+                self.as_mut().console_updated();
                 if self.rust().smoke_test {
                     self.as_mut().smoke_test_finished();
                 }
@@ -532,6 +866,7 @@ impl qobject::AppController {
         }
         let syntax = self.current_syntax();
         let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
         {
             let mut r = self.as_mut().rust_mut();
             r.back_stack.clear();
@@ -549,6 +884,7 @@ impl qobject::AppController {
                 path: PathBuf::from(path_str),
                 syntax,
                 ir_cfg,
+                xref_scope_cursor,
                 generation,
             });
         }
@@ -562,6 +898,7 @@ impl qobject::AppController {
         self.as_mut().push_history();
         let syntax = self.current_syntax();
         let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
         if let Some(ref worker) = self.rust().worker {
             let generation = worker.next_generation();
             worker.send(WorkerCmd::SelectFunction {
@@ -569,6 +906,7 @@ impl qobject::AppController {
                 cursor_va: entry,
                 syntax,
                 ir_cfg,
+                xref_scope_cursor,
                 generation,
             });
         }
@@ -579,15 +917,47 @@ impl qobject::AppController {
         if va == 0 {
             return;
         }
+        let function_entry = self.rust().selected_function_va;
         self.as_mut().rust_mut().cursor_va = va;
         if let Ok(mut guard) = hub().cursor_va.lock() {
             *guard = va;
         }
+        let insn_len = hub()
+            .disasm_rows
+            .lock()
+            .ok()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|r| r.va == va && r.byte_len > 0)
+                    .map(|r| r.byte_len as u64)
+            })
+            .unwrap_or(1);
+        if let Ok(mut sel) = hub().hex_selection.lock() {
+            *sel = HexSelection {
+                start: va,
+                len: insn_len,
+            };
+        }
+
         let formatted = format!("0x{va:x}");
         self.as_mut()
             .set_cursor_va_hex(QString::from(formatted.as_str()));
         self.as_mut()
             .cursor_synced(QString::from(formatted.as_str()));
+
+        let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
+        if let Some(ref worker) = self.rust().worker {
+            let inspect_gen = worker.next_inspect_generation();
+            worker.send(WorkerCmd::InspectCursor {
+                va,
+                function_entry,
+                insn_len,
+                xref_scope_cursor,
+                ir_cfg,
+                inspect_gen,
+            });
+        }
     }
 
     pub fn navigate_va(mut self: Pin<&mut Self>, va_hex: QString) {
@@ -598,12 +968,14 @@ impl qobject::AppController {
         self.as_mut().push_history();
         let syntax = self.current_syntax();
         let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
         if let Some(ref worker) = self.rust().worker {
             let generation = worker.next_generation();
             worker.send(WorkerCmd::NavigateVa {
                 va,
                 syntax,
                 ir_cfg,
+                xref_scope_cursor,
                 generation,
             });
         }
@@ -617,12 +989,14 @@ impl qobject::AppController {
         self.as_mut().push_history();
         let syntax = self.current_syntax();
         let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
         if let Some(ref worker) = self.rust().worker {
             let generation = worker.next_generation();
             worker.send(WorkerCmd::LookupGoTo {
                 query: q,
                 syntax,
                 ir_cfg,
+                xref_scope_cursor,
                 generation,
             });
         }
@@ -646,6 +1020,7 @@ impl qobject::AppController {
         self.as_mut().sync_nav_flags();
         let syntax = self.current_syntax();
         let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
         if let Some(ref worker) = self.rust().worker {
             let generation = worker.next_generation();
             if prev.function_entry != 0 {
@@ -654,6 +1029,7 @@ impl qobject::AppController {
                     cursor_va: prev.cursor_va,
                     syntax,
                     ir_cfg,
+                    xref_scope_cursor,
                     generation,
                 });
             } else {
@@ -661,6 +1037,7 @@ impl qobject::AppController {
                     va: prev.cursor_va,
                     syntax,
                     ir_cfg,
+                    xref_scope_cursor,
                     generation,
                 });
             }
@@ -685,6 +1062,7 @@ impl qobject::AppController {
         self.as_mut().sync_nav_flags();
         let syntax = self.current_syntax();
         let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
         if let Some(ref worker) = self.rust().worker {
             let generation = worker.next_generation();
             if next.function_entry != 0 {
@@ -693,6 +1071,7 @@ impl qobject::AppController {
                     cursor_va: next.cursor_va,
                     syntax,
                     ir_cfg,
+                    xref_scope_cursor,
                     generation,
                 });
             } else {
@@ -700,6 +1079,7 @@ impl qobject::AppController {
                     va: next.cursor_va,
                     syntax,
                     ir_cfg,
+                    xref_scope_cursor,
                     generation,
                 });
             }
@@ -786,6 +1166,192 @@ impl qobject::AppController {
                 ir_cfg,
                 generation,
             });
+        }
+    }
+
+    pub fn set_xref_scope_mode(mut self: Pin<&mut Self>, scope: QString) {
+        let next = if scope.to_string() == "cursor" {
+            "cursor"
+        } else {
+            "function"
+        };
+        if self.xref_scope().to_string() == next {
+            return;
+        }
+        self.as_mut().set_xref_scope(QString::from(next));
+        let va = self.rust().cursor_va;
+        if va != 0 {
+            let hex = format!("0x{va:x}");
+            self.as_mut().sync_cursor(QString::from(hex.as_str()));
+        }
+    }
+
+    pub fn hex_page_prev(self: Pin<&mut Self>) {
+        let start = hub().hex_window_start.lock().map(|g| *g).unwrap_or(0);
+        let sel = hub().hex_selection.lock().map(|g| *g).unwrap_or_default();
+        if let Some(ref worker) = self.rust().worker {
+            let inspect_gen = worker.next_inspect_generation();
+            worker.send(WorkerCmd::ShiftHexWindow {
+                start_va: start.saturating_sub(HEX_PAGE_STEP),
+                sel_start: sel.start,
+                sel_len: sel.len,
+                inspect_gen,
+            });
+        }
+    }
+
+    pub fn hex_page_next(self: Pin<&mut Self>) {
+        let start = hub().hex_window_start.lock().map(|g| *g).unwrap_or(0);
+        let sel = hub().hex_selection.lock().map(|g| *g).unwrap_or_default();
+        if let Some(ref worker) = self.rust().worker {
+            let inspect_gen = worker.next_inspect_generation();
+            worker.send(WorkerCmd::ShiftHexWindow {
+                start_va: start.saturating_add(HEX_PAGE_STEP),
+                sel_start: sel.start,
+                sel_len: sel.len,
+                inspect_gen,
+            });
+        }
+    }
+
+    pub fn hex_goto(self: Pin<&mut Self>, query: QString) {
+        let q = query.to_string();
+        if q.trim().is_empty() {
+            return;
+        }
+        let sel = hub().hex_selection.lock().map(|g| *g).unwrap_or_default();
+        if let Some(ref worker) = self.rust().worker {
+            let inspect_gen = worker.next_inspect_generation();
+            worker.send(WorkerCmd::HexGoto {
+                query: q,
+                sel_start: sel.start,
+                sel_len: sel.len,
+                inspect_gen,
+            });
+        }
+    }
+
+    pub fn rename_at(self: Pin<&mut Self>, va_hex: QString, new_name: QString) {
+        let va = parse_hex_va(&va_hex.to_string());
+        if va == 0 {
+            return;
+        }
+        let entry = self.rust().selected_function_va;
+        let cursor_va = self.rust().cursor_va;
+        let syntax = self.current_syntax();
+        let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
+        if let Some(ref worker) = self.rust().worker {
+            let generation = worker.next_generation();
+            worker.send(WorkerCmd::RenameAt {
+                va,
+                name: new_name.to_string(),
+                entry,
+                cursor_va,
+                syntax,
+                ir_cfg,
+                xref_scope_cursor,
+                generation,
+            });
+        }
+    }
+
+    pub fn set_comment_at(self: Pin<&mut Self>, va_hex: QString, text: QString) {
+        let va = parse_hex_va(&va_hex.to_string());
+        if va == 0 {
+            return;
+        }
+        let entry = self.rust().selected_function_va;
+        let cursor_va = self.rust().cursor_va;
+        let syntax = self.current_syntax();
+        let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
+        if let Some(ref worker) = self.rust().worker {
+            let generation = worker.next_generation();
+            worker.send(WorkerCmd::CommentAt {
+                va,
+                text: text.to_string(),
+                entry,
+                cursor_va,
+                syntax,
+                ir_cfg,
+                xref_scope_cursor,
+                generation,
+            });
+        }
+    }
+
+    pub fn reject_function_at(self: Pin<&mut Self>, entry_hex: QString) {
+        let entry = parse_hex_va(&entry_hex.to_string());
+        if entry == 0 {
+            return;
+        }
+        let syntax = self.current_syntax();
+        let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
+        if let Some(ref worker) = self.rust().worker {
+            let generation = worker.next_generation();
+            worker.send(WorkerCmd::RejectFunction {
+                entry,
+                syntax,
+                ir_cfg,
+                xref_scope_cursor,
+                generation,
+            });
+        }
+    }
+
+    pub fn undo_edit(self: Pin<&mut Self>) {
+        if !*self.can_undo() {
+            return;
+        }
+        let entry = self.rust().selected_function_va;
+        let cursor_va = self.rust().cursor_va;
+        let syntax = self.current_syntax();
+        let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
+        if let Some(ref worker) = self.rust().worker {
+            let generation = worker.next_generation();
+            worker.send(WorkerCmd::UndoEdit {
+                entry,
+                cursor_va,
+                syntax,
+                ir_cfg,
+                xref_scope_cursor,
+                generation,
+            });
+        }
+    }
+
+    pub fn redo_edit(self: Pin<&mut Self>) {
+        if !*self.can_redo() {
+            return;
+        }
+        let entry = self.rust().selected_function_va;
+        let cursor_va = self.rust().cursor_va;
+        let syntax = self.current_syntax();
+        let ir_cfg = self.current_ir_cfg();
+        let xref_scope_cursor = self.is_xref_scope_cursor();
+        if let Some(ref worker) = self.rust().worker {
+            let generation = worker.next_generation();
+            worker.send(WorkerCmd::RedoEdit {
+                entry,
+                cursor_va,
+                syntax,
+                ir_cfg,
+                xref_scope_cursor,
+                generation,
+            });
+        }
+    }
+
+    pub fn save_project(self: Pin<&mut Self>) {
+        if !*self.has_binary() {
+            return;
+        }
+        if let Some(ref worker) = self.rust().worker {
+            let generation = worker.next_generation();
+            worker.send(WorkerCmd::SaveProject { generation });
         }
     }
 

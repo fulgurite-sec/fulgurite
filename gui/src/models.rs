@@ -1032,6 +1032,48 @@ pub fn build_command_items(query: &str) -> Vec<CommandRowData> {
             "nav_forward",
             "",
         ),
+        (
+            "Rename Symbol at Cursor...",
+            "Assign a user name in the FactStore",
+            "N",
+            "open_rename",
+            "",
+        ),
+        (
+            "Edit Comment at Cursor...",
+            "Attach or clear an inline analyst comment",
+            ";",
+            "open_comment",
+            "",
+        ),
+        (
+            "Reject Current Function...",
+            "Stickily reject IsFunction and re-project CFG",
+            "",
+            "open_reject",
+            "",
+        ),
+        (
+            "Undo Last Edit",
+            "Revert the most recent rename, comment, or rejection",
+            "Ctrl+Z",
+            "undo_edit",
+            "",
+        ),
+        (
+            "Redo Edit",
+            "Re-apply the most recently undone edit",
+            "Ctrl+Shift+Z",
+            "redo_edit",
+            "",
+        ),
+        (
+            "Save Project (SQLite + JSONL)",
+            "Persist analysis cache and plain-text user edits",
+            "Ctrl+S",
+            "save_project",
+            "",
+        ),
     ];
 
     for &(title, sub, shortcut, action_id, arg) in builtins {

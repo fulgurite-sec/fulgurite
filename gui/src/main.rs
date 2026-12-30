@@ -5,12 +5,15 @@
 
 mod controller;
 mod diagnostics;
+mod facts_model;
+mod hex_model;
 mod highlight;
 mod http;
 mod hub;
 mod models;
 mod theme_bridge;
 mod worker;
+mod xrefs_model;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQuickStyle, QString, QUrl};
 use std::env;

@@ -326,6 +326,91 @@ Rectangle {
             }
         }
 
+        // Undo / Redo + Save edits pill
+        RowLayout {
+            visible: controller.hasBinary
+            spacing: 4
+
+            Button {
+                text: "Undo"
+                enabled: controller.canUndo
+                implicitHeight: 26
+                ToolTip.visible: hovered
+                ToolTip.text: "Undo last edit (Ctrl+Z)"
+                onClicked: controller.undoEdit()
+                background: Rectangle {
+                    color: parent.hovered && parent.enabled ? theme.bgHover : theme.bgSurface
+                    border.color: theme.borderSubtle
+                    border.width: 1
+                    radius: Theme.radiusSm
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: parent.enabled ? theme.textPrimary : theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: 11
+                    leftPadding: 7
+                    rightPadding: 7
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            Button {
+                text: "Redo"
+                enabled: controller.canRedo
+                implicitHeight: 26
+                ToolTip.visible: hovered
+                ToolTip.text: "Redo edit (Ctrl+Shift+Z)"
+                onClicked: controller.redoEdit()
+                background: Rectangle {
+                    color: parent.hovered && parent.enabled ? theme.bgHover : theme.bgSurface
+                    border.color: theme.borderSubtle
+                    border.width: 1
+                    radius: Theme.radiusSm
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: parent.enabled ? theme.textPrimary : theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: 11
+                    leftPadding: 7
+                    rightPadding: 7
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            Button {
+                text: controller.unsavedEdits > 0
+                      ? ("• " + controller.unsavedEdits + " edit" + (controller.unsavedEdits === 1 ? "" : "s") + " · Save")
+                      : "Save"
+                implicitHeight: 26
+                ToolTip.visible: hovered
+                ToolTip.text: "Save SQLite cache & JSONL user layer (Ctrl+S)"
+                onClicked: controller.saveProject()
+                background: Rectangle {
+                    color: parent.hovered
+                           ? theme.bgHover
+                           : (controller.unsavedEdits > 0 ? theme.bgSelection : theme.bgSurface)
+                    border.color: controller.unsavedEdits > 0 ? theme.accent : theme.borderSubtle
+                    border.width: 1
+                    radius: Theme.radiusSm
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: controller.unsavedEdits > 0 ? theme.accent : theme.textSecondary
+                    font.family: Theme.fontUi
+                    font.pixelSize: 11
+                    font.weight: controller.unsavedEdits > 0 ? Font.DemiBold : Font.Normal
+                    leftPadding: 8
+                    rightPadding: 8
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+
         // Open binary button
         Button {
             text: "Open"

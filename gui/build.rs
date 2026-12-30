@@ -14,6 +14,11 @@ fn main() {
                 "qml/FunctionsPane.qml",
                 "qml/DisasmPane.qml",
                 "qml/IrPane.qml",
+                "qml/HexPane.qml",
+                "qml/XrefsPane.qml",
+                "qml/FactsInspector.qml",
+                "qml/StackFrameView.qml",
+                "qml/EditDialogs.qml",
                 "qml/CommandPalette.qml",
                 "qml/ThemeStoreDialog.qml",
                 "qml/DiagnosticsPrompt.qml",
@@ -21,6 +26,13 @@ fn main() {
     )
     .qt_module("Quick")
     .qt_module("QuickControls2")
-    .files(["src/theme_bridge.rs", "src/models.rs", "src/controller.rs"])
+    .files([
+        "src/theme_bridge.rs",
+        "src/models.rs",
+        "src/hex_model.rs",
+        "src/xrefs_model.rs",
+        "src/facts_model.rs",
+        "src/controller.rs",
+    ])
     .build();
 }

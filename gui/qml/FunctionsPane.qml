@@ -12,6 +12,9 @@ Rectangle {
     required property AppController controller
     required property FunctionListModel model
 
+    signal requestRenameFunction(string entryHex, string currentName)
+    signal requestRejectFunction(string entryHex, string currentName)
+
     color: theme.bgSurface
 
     function confColor(tier) {
@@ -259,8 +262,26 @@ Rectangle {
                     id: fnMa
                     anchors.fill: parent
                     hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: controller.selectFunction(fnRow.entryHex)
+                    onClicked: function(mouse) {
+                        controller.selectFunction(fnRow.entryHex)
+                        if (mouse.button === Qt.RightButton) {
+                            fnMenu.popup()
+                        }
+                    }
+                }
+
+                Menu {
+                    id: fnMenu
+                    MenuItem {
+                        text: "Rename Function (N)"
+                        onTriggered: pane.requestRenameFunction(fnRow.entryHex, fnRow.displayName)
+                    }
+                    MenuItem {
+                        text: "Reject Function Claim..."
+                        onTriggered: pane.requestRejectFunction(fnRow.entryHex, fnRow.displayName)
+                    }
                 }
             }
         }

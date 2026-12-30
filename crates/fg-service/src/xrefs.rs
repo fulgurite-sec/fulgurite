@@ -5,7 +5,8 @@
 
 use crate::Session;
 use crate::functions::FunctionsError;
-use fg_analysis::xrefs::{self, Xref, XrefKind};
+pub use fg_analysis::xrefs::XrefKind;
+use fg_analysis::xrefs::{self, Xref};
 use fg_core::Va;
 use fg_ir::Mode;
 use serde::Serialize;
@@ -137,18 +138,51 @@ pub(crate) fn list(session: &Session, target: &XrefTarget) -> Result<XrefList, X
         (Some(va), None) => all.to(va),
         (None, _) => all.all(),
     };
-    let refs = chosen
-        .iter()
-        .map(|r| XrefLine {
-            from: r.from,
-            from_name: namer.name(r.from.0),
-            function: r.function,
-            to: r.to,
-            to_name: namer.name(r.to.0),
-            kind: r.kind,
-            via: r.via.describe(),
-            certain: r.certain,
-        })
-        .collect();
+    let refs = chosen.iter().map(|r| to_xref_line(r, &namer)).collect();
     Ok(XrefList { target, size, refs })
+}
+
+fn to_xref_line(r: &Xref, namer: &crate::disasm::Namer) -> XrefLine {
+    XrefLine {
+        from: r.from,
+        from_name: namer.name(r.from.0),
+        function: r.function,
+        to: r.to,
+        to_name: namer.name(r.to.0),
+        kind: r.kind,
+        via: r.via.describe(),
+        certain: r.certain,
+    }
+}
+
+pub(crate) fn list_from(session: &Session, va: Va) -> Result<Vec<XrefLine>, XrefsError> {
+    let arch = session
+        .arch()
+        .ok_or(XrefsError::Functions(FunctionsError::NoDecoder))?;
+    let namer = crate::disasm::Namer::new(session, arch);
+    let all = cached_xrefs(session).map_err(XrefsError::Functions)?;
+    Ok(all.from(va).map(|r| to_xref_line(r, &namer)).collect())
+}
+
+pub(crate) fn list_from_function(
+    session: &Session,
+    entry: Va,
+) -> Result<Vec<XrefLine>, XrefsError> {
+    let arch = session
+        .arch()
+        .ok_or(XrefsError::Functions(FunctionsError::NoDecoder))?;
+    let analysis = crate::functions::analyse(session).map_err(XrefsError::Functions)?;
+    let (_, g) = analysis.as_ref();
+    let Some(func) = g.functions.get(&entry) else {
+        return Ok(Vec::new());
+    };
+    let all = cached_xrefs(session).map_err(XrefsError::Functions)?;
+    let namer = crate::disasm::Namer::new(session, arch);
+    let mut raw: Vec<&Xref> = Vec::new();
+    for (&start, block) in &func.blocks {
+        raw.extend(all.from_range(start, block.end));
+    }
+    raw.sort_by_key(|r| (r.from, r.to, r.kind));
+    raw.dedup_by_key(|r| (r.from, r.to, r.kind));
+    Ok(raw.into_iter().map(|r| to_xref_line(r, &namer)).collect())
 }

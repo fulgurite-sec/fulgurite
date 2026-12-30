@@ -6,9 +6,13 @@
 
 use crate::diagnostics::{DiagnosticReport, GuiConfig};
 use crate::highlight::{DisasmRowData, IrRowData};
+use fg_service::hex::HexByteState;
 use fg_theme::openvsx::OpenVsxEntry;
 use fg_theme::{Theme, ThemePalette, ThemeRegistry, default_theme};
 use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_CONSOLE_ROWS: usize = 500;
 
 /// Compact function entry displayed in `FunctionListModel`.
 #[derive(Clone, Debug)]
@@ -21,7 +25,7 @@ pub struct FunctionRowData {
     pub blocks_text: String,
     pub confidence: f32,
     pub confidence_text: String,
-    /// `"certain"`, `"strong"`, `"plausible"`, `"guess"`, or `"user"`.
+    /// `"certain"`, `"strong"`, `"weak"`, `"guess"`, or `"user"`.
     pub confidence_tier: &'static str,
     pub is_no_return: bool,
     pub is_unresolved: bool,
@@ -40,6 +44,85 @@ pub struct CommandRowData {
     pub action_arg: String,
 }
 
+/// One 16-byte row cached in `HexListModel`.
+#[derive(Clone, Debug)]
+pub struct HexRowData {
+    pub va: u64,
+    pub va_hex: String,
+    pub file_off_hex: String,
+    pub bytes: Vec<u8>,
+    pub states: Vec<HexByteState>,
+}
+
+/// Synced byte range highlighted across Disassembly, IR, and Hex View.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct HexSelection {
+    pub start: u64,
+    pub len: u64,
+}
+
+impl HexSelection {
+    /// Exclusive end VA of the highlighted byte range.
+    #[must_use]
+    pub fn end(self) -> u64 {
+        self.start.saturating_add(self.len)
+    }
+}
+
+/// One incoming or outgoing cross-reference displayed in `XrefsListModel`.
+#[derive(Clone, Debug)]
+pub struct XrefRowData {
+    /// `"IN"` or `"OUT"`.
+    pub direction: &'static str,
+    /// Hex address displayed and jumped to on double-click (`from` for IN, `to` for OUT).
+    pub jump_va_hex: String,
+    pub site: String,
+    pub kind_label: String,
+    /// `"call"`, `"branch"`, `"data"`, or `"ptr"`.
+    pub kind_tier: &'static str,
+    pub via: String,
+    pub certain: bool,
+}
+
+/// One fact slot entry displayed in `FactsListModel`.
+#[derive(Clone, Debug)]
+pub struct FactSlotRowData {
+    pub slot_kind: String,
+    pub verdict: String,
+    pub claim: String,
+    pub pass: String,
+    pub status: String,
+    pub confidence_text: String,
+    /// `"certain"`, `"strong"`, `"weak"`, `"guess"`, or `"user"`.
+    pub confidence_tier: &'static str,
+    pub evidence_lines: String,
+    pub competing_count: i32,
+}
+
+/// One stack-frame slot displayed in `StackFrameListModel`.
+#[derive(Clone, Debug)]
+pub struct StackSlotRowData {
+    pub label: String,
+    pub offset_hex: String,
+    pub size_text: String,
+    pub role: String,
+    pub promoted_to: String,
+    pub is_promoted: bool,
+    pub escaped: bool,
+    pub overlapping: bool,
+    pub access_summary: String,
+    pub first_va_hex: String,
+}
+
+/// One activity log entry displayed in `ConsoleListModel`.
+#[derive(Clone, Debug)]
+pub struct ConsoleRowData {
+    pub timestamp: String,
+    /// `"info"`, `"ok"`, `"warn"`, or `"err"`.
+    pub level: &'static str,
+    pub message: String,
+}
+
 /// Shared application snapshot read by QML models on the Qt main thread.
 pub struct AppHub {
     pub config: Mutex<GuiConfig>,
@@ -53,6 +136,14 @@ pub struct AppHub {
     pub ir_show_origins: Mutex<bool>,
     pub selected_function_va: Mutex<u64>,
     pub cursor_va: Mutex<u64>,
+    pub hex_rows: Mutex<Vec<HexRowData>>,
+    pub hex_window_start: Mutex<u64>,
+    pub hex_selection: Mutex<HexSelection>,
+    pub xrefs_in: Mutex<Vec<XrefRowData>>,
+    pub xrefs_out: Mutex<Vec<XrefRowData>>,
+    pub fact_slots: Mutex<Vec<FactSlotRowData>>,
+    pub stack_slots: Mutex<Vec<StackSlotRowData>>,
+    pub console_rows: Mutex<Vec<ConsoleRowData>>,
     pub diagnostics_report: Mutex<DiagnosticReport>,
     pub startup_binary: Mutex<Option<String>>,
     pub smoke_test_mode: Mutex<bool>,
@@ -85,11 +176,41 @@ pub fn hub() -> &'static AppHub {
             ir_show_origins: Mutex::new(false),
             selected_function_va: Mutex::new(0),
             cursor_va: Mutex::new(0),
+            hex_rows: Mutex::new(Vec::new()),
+            hex_window_start: Mutex::new(0),
+            hex_selection: Mutex::new(HexSelection::default()),
+            xrefs_in: Mutex::new(Vec::new()),
+            xrefs_out: Mutex::new(Vec::new()),
+            fact_slots: Mutex::new(Vec::new()),
+            stack_slots: Mutex::new(Vec::new()),
+            console_rows: Mutex::new(Vec::new()),
             diagnostics_report: Mutex::new(DiagnosticReport::empty_preview()),
             startup_binary: Mutex::new(None),
             smoke_test_mode: Mutex::new(false),
         }
     })
+}
+
+/// Appends one entry to the bounded Console activity log.
+pub fn push_console(level: &'static str, message: impl Into<String>) {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let hh = (secs / 3600) % 24;
+    let mm = (secs / 60) % 60;
+    let ss = secs % 60;
+    let entry = ConsoleRowData {
+        timestamp: format!("{hh:02}:{mm:02}:{ss:02}"),
+        level,
+        message: message.into(),
+    };
+    if let Ok(mut guard) = hub().console_rows.lock() {
+        guard.push(entry);
+        if guard.len() > MAX_CONSOLE_ROWS {
+            let drain = guard.len() - MAX_CONSOLE_ROWS;
+            guard.drain(0..drain);
+        }
+    }
 }
 
 /// Formats byte sizes compactly (`42 B`, `1.4 KB`, `2.3 MB`).

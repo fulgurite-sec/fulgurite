@@ -10,22 +10,35 @@ import com.fulgurite.gui
 ApplicationWindow {
     id: root
     visible: true
-    width: 1440
-    height: 900
-    minimumWidth: 960
-    minimumHeight: 600
+    width: 1520
+    height: 920
+    minimumWidth: 1024
+    minimumHeight: 640
     title: app.hasBinary ? ("Fulgurite — " + app.binaryName) : "Fulgurite"
     color: themeBridge.bgCanvas
 
     property bool showFunctionsPane: true
+    property bool showBottomPanel: true
+    property bool showFactsInspector: true
     property bool showBytesColumn: true
-    property bool gotoDialogOpen: false
+    property string bottomLeftTab: "hex"
+
+    readonly property bool textInputFocused: activeFocusItem !== null && (activeFocusItem instanceof TextInput)
+    readonly property bool singleKeyShortcutsEnabled:
+        app.hasBinary
+        && !textInputFocused
+        && !commandPalette.visible
+        && !themeStoreDialog.visible
+        && !diagnosticsPrompt.visible
+        && !gotoPopup.visible
+        && !editDialogs.anyOpen
 
     ThemeBridge {
         id: themeBridge
         onPaletteChanged: {
             disasmModel.rehighlight()
             irModel.rehighlight()
+            hexModel.rehighlight()
             themeModel.syncFromHub()
         }
         onThemesChanged: {
@@ -47,6 +60,24 @@ ApplicationWindow {
         onIrUpdated: {
             irModel.syncFromHub()
         }
+        onHexUpdated: {
+            var hIdx = hexModel.syncFromHub()
+            if (hIdx >= 0) {
+                hexPane.scrollToRow(hIdx)
+            }
+        }
+        onXrefsUpdated: {
+            xrefsModel.syncFromHub()
+        }
+        onFactsUpdated: {
+            factsModel.syncFromHub()
+        }
+        onStackUpdated: {
+            stackModel.syncFromHub()
+        }
+        onConsoleUpdated: {
+            consoleModel.syncFromHub()
+        }
         onCursorSynced: function(vaHex) {
             functionModel.setSelectedVa(app.selectedFunctionHex)
             var dIdx = disasmModel.setCursorVa(vaHex)
@@ -66,6 +97,11 @@ ApplicationWindow {
     FunctionListModel { id: functionModel }
     DisasmListModel { id: disasmModel }
     IrListModel { id: irModel }
+    HexListModel { id: hexModel }
+    XrefsListModel { id: xrefsModel }
+    FactsListModel { id: factsModel }
+    StackFrameListModel { id: stackModel }
+    ConsoleListModel { id: consoleModel }
     ThemeListModel { id: themeModel }
     StoreSearchModel { id: storeModel }
     CommandListModel { id: commandModel }
@@ -84,8 +120,33 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "G"
-        enabled: !commandPalette.visible && !themeStoreDialog.visible && !diagnosticsPrompt.visible && !gotoPopup.visible && app.hasBinary
+        enabled: root.singleKeyShortcutsEnabled
         onActivated: openGotoDialog()
+    }
+    Shortcut {
+        sequence: "N"
+        enabled: root.singleKeyShortcutsEnabled && app.cursorVaHex.length > 0
+        onActivated: openRenameAtCursor()
+    }
+    Shortcut {
+        sequence: ";"
+        enabled: root.singleKeyShortcutsEnabled && app.cursorVaHex.length > 0
+        onActivated: openCommentAtCursor()
+    }
+    Shortcut {
+        sequence: "Ctrl+Z"
+        enabled: app.hasBinary && app.canUndo && !root.textInputFocused
+        onActivated: app.undoEdit()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+Z"
+        enabled: app.hasBinary && app.canRedo && !root.textInputFocused
+        onActivated: app.redoEdit()
+    }
+    Shortcut {
+        sequence: "Ctrl+S"
+        enabled: app.hasBinary
+        onActivated: app.saveProject()
     }
     Shortcut {
         sequence: "Alt+Left"
@@ -104,6 +165,26 @@ ApplicationWindow {
         gotoInput.text = ""
         gotoPopup.open()
         gotoInput.forceActiveFocus()
+    }
+
+    function openRenameAtCursor() {
+        var target = app.cursorVaHex.length > 0 ? app.cursorVaHex : app.selectedFunctionHex
+        if (target.length > 0) {
+            editDialogs.openRename(target, app.provCurrentName)
+        }
+    }
+
+    function openCommentAtCursor() {
+        var target = app.cursorVaHex.length > 0 ? app.cursorVaHex : app.selectedFunctionHex
+        if (target.length > 0) {
+            editDialogs.openComment(target, app.provCurrentComment)
+        }
+    }
+
+    function openRejectCurrentFunction() {
+        if (app.canRejectCurrent && app.selectedFunctionHex.length > 0) {
+            editDialogs.openReject(app.selectedFunctionHex, app.functionHeader)
+        }
     }
 
     function executeCommandAction(actionId, actionArg) {
@@ -131,6 +212,18 @@ ApplicationWindow {
             app.goBack()
         } else if (actionId === "nav_forward") {
             app.goForward()
+        } else if (actionId === "open_rename") {
+            openRenameAtCursor()
+        } else if (actionId === "open_comment") {
+            openCommentAtCursor()
+        } else if (actionId === "open_reject") {
+            openRejectCurrentFunction()
+        } else if (actionId === "undo_edit") {
+            app.undoEdit()
+        } else if (actionId === "redo_edit") {
+            app.redoEdit()
+        } else if (actionId === "save_project") {
+            app.saveProject()
         } else if (actionId === "select_function") {
             app.selectFunction(actionArg)
         } else if (actionId === "select_theme") {
@@ -169,7 +262,6 @@ ApplicationWindow {
             onDiagnosticsClicked: app.reopenDiagnosticsPrompt()
         }
 
-        // Hairline separator
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
@@ -186,7 +278,11 @@ ApplicationWindow {
                 Layout.preferredWidth: 44
                 theme: themeBridge
                 functionsVisible: root.showFunctionsPane
+                bottomVisible: root.showBottomPanel
+                inspectorVisible: root.showFactsInspector
                 onToggleFunctions: root.showFunctionsPane = !root.showFunctionsPane
+                onToggleBottom: root.showBottomPanel = !root.showBottomPanel
+                onToggleInspector: root.showFactsInspector = !root.showFactsInspector
                 onOpenPalette: {
                     commandModel.rebuild("")
                     commandPalette.openPalette()
@@ -248,7 +344,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
-                            text: "Open an ELF or PE binary to inspect recovered functions, synchronized disassembly, and SSA LIR/MIR with full provenance."
+                            text: "Open an ELF or PE binary to inspect recovered functions, synchronized disassembly, SSA LIR/MIR, hex bytes, cross-references, and FactStore evidence."
                             font.family: Theme.fontUi
                             font.pixelSize: 13
                             color: themeBridge.textSecondary
@@ -307,7 +403,7 @@ ApplicationWindow {
                     }
                 }
 
-                // Main 3-pane workbench SplitView
+                // Main 4-zone workbench SplitView
                 SplitView {
                     anchors.fill: parent
                     orientation: Qt.Horizontal
@@ -321,33 +417,251 @@ ApplicationWindow {
                     FunctionsPane {
                         id: functionsPane
                         visible: root.showFunctionsPane
-                        SplitView.preferredWidth: 256
-                        SplitView.minimumWidth: 190
-                        SplitView.maximumWidth: 420
+                        SplitView.preferredWidth: 244
+                        SplitView.minimumWidth: 185
+                        SplitView.maximumWidth: 380
                         theme: themeBridge
                         controller: app
                         model: functionModel
+                        onRequestRenameFunction: function(entryHex, currentName) {
+                            editDialogs.openRename(entryHex, currentName)
+                        }
+                        onRequestRejectFunction: function(entryHex, currentName) {
+                            editDialogs.openReject(entryHex, currentName)
+                        }
                     }
 
-                    DisasmPane {
-                        id: disasmPane
+                    // Center vertical SplitView: (Disasm | IR) over (Hex/Stack/Console | Xrefs)
+                    SplitView {
                         SplitView.fillWidth: true
-                        SplitView.minimumWidth: 340
-                        theme: themeBridge
-                        controller: app
-                        model: disasmModel
-                        showBytes: root.showBytesColumn
-                        onToggleBytes: root.showBytesColumn = !root.showBytesColumn
-                        onOpenGoto: root.openGotoDialog()
+                        SplitView.minimumWidth: 520
+                        orientation: Qt.Vertical
+
+                        handle: Rectangle {
+                            implicitHeight: 1
+                            color: SplitHandle.hovered ? themeBridge.accent : themeBridge.borderSubtle
+                        }
+
+                        SplitView {
+                            SplitView.fillHeight: true
+                            SplitView.minimumHeight: 240
+                            orientation: Qt.Horizontal
+
+                            handle: Rectangle {
+                                implicitWidth: 1
+                                color: SplitHandle.hovered ? themeBridge.accent : themeBridge.borderSubtle
+                            }
+
+                            DisasmPane {
+                                id: disasmPane
+                                SplitView.fillWidth: true
+                                SplitView.minimumWidth: 300
+                                theme: themeBridge
+                                controller: app
+                                model: disasmModel
+                                showBytes: root.showBytesColumn
+                                onToggleBytes: root.showBytesColumn = !root.showBytesColumn
+                                onOpenGoto: root.openGotoDialog()
+                                onFocusXrefs: root.showBottomPanel = true
+                                onRequestRename: function(vaHex) {
+                                    editDialogs.openRename(vaHex, app.provCurrentName)
+                                }
+                                onRequestComment: function(vaHex) {
+                                    editDialogs.openComment(vaHex, app.provCurrentComment)
+                                }
+                            }
+
+                            IrPane {
+                                id: irPane
+                                SplitView.preferredWidth: 440
+                                SplitView.minimumWidth: 260
+                                theme: themeBridge
+                                controller: app
+                                model: irModel
+                            }
+                        }
+
+                        // Bottom SplitView: (Hex | Stack Frame | Console) + Xrefs
+                        SplitView {
+                            visible: root.showBottomPanel
+                            SplitView.preferredHeight: 268
+                            SplitView.minimumHeight: 150
+                            orientation: Qt.Horizontal
+
+                            handle: Rectangle {
+                                implicitWidth: 1
+                                color: SplitHandle.hovered ? themeBridge.accent : themeBridge.borderSubtle
+                            }
+
+                            // Bottom-Left tabbed panel
+                            Rectangle {
+                                SplitView.fillWidth: true
+                                SplitView.minimumWidth: 380
+                                color: themeBridge.bgSurface
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    spacing: 0
+
+                                    // Tab strip: Hex View | Stack Frame | Console
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: Theme.paneHeaderHeight
+                                        color: themeBridge.bgElevated
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 10
+                                            spacing: 4
+
+                                            Repeater {
+                                                model: [
+                                                    { id: "hex", label: "Hex View" },
+                                                    { id: "stack", label: "Stack Frame" },
+                                                    { id: "console", label: "Console" }
+                                                ]
+                                                delegate: Rectangle {
+                                                    required property var modelData
+                                                    height: 22
+                                                    implicitWidth: tabLbl.implicitWidth + 14
+                                                    radius: 3
+                                                    color: root.bottomLeftTab === modelData.id ? themeBridge.bgSelection : "transparent"
+                                                    border.color: root.bottomLeftTab === modelData.id ? themeBridge.accent : "transparent"
+                                                    border.width: 1
+                                                    Text {
+                                                        id: tabLbl
+                                                        anchors.centerIn: parent
+                                                        text: modelData.label
+                                                        font.family: Theme.fontUi
+                                                        font.pixelSize: 11
+                                                        font.weight: root.bottomLeftTab === modelData.id ? Font.DemiBold : Font.Normal
+                                                        color: root.bottomLeftTab === modelData.id ? themeBridge.textPrimary : themeBridge.textSecondary
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: root.bottomLeftTab = modelData.id
+                                                    }
+                                                }
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+                                        }
+
+                                        Rectangle {
+                                            anchors.bottom: parent.bottom
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            height: 1
+                                            color: themeBridge.borderSubtle
+                                        }
+                                    }
+
+                                    HexPane {
+                                        id: hexPane
+                                        visible: root.bottomLeftTab === "hex"
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        theme: themeBridge
+                                        controller: app
+                                        model: hexModel
+                                    }
+
+                                    StackFrameView {
+                                        visible: root.bottomLeftTab === "stack"
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        theme: themeBridge
+                                        controller: app
+                                        model: stackModel
+                                        compact: false
+                                    }
+
+                                    // Lightweight read-only Console log
+                                    ListView {
+                                        id: consoleList
+                                        visible: root.bottomLeftTab === "console"
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        clip: true
+                                        model: consoleModel
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                                        delegate: Rectangle {
+                                            id: cRow
+                                            required property string timestamp
+                                            required property string level
+                                            required property string message
+
+                                            width: consoleList.width
+                                            height: 22
+                                            color: "transparent"
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 10
+                                                anchors.rightMargin: 10
+                                                spacing: 8
+
+                                                Text {
+                                                    text: cRow.timestamp
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 10
+                                                    color: themeBridge.textMuted
+                                                }
+                                                Text {
+                                                    text: cRow.level.toUpperCase()
+                                                    Layout.preferredWidth: 34
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                    color: cRow.level === "ok"
+                                                           ? themeBridge.confCertain
+                                                           : (cRow.level === "err"
+                                                              ? themeBridge.confLow
+                                                              : (cRow.level === "warn" ? themeBridge.confMedium : themeBridge.accent))
+                                                }
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    text: cRow.message
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: 11
+                                                    color: themeBridge.textPrimary
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            XrefsPane {
+                                id: xrefsPane
+                                SplitView.preferredWidth: 420
+                                SplitView.minimumWidth: 260
+                                theme: themeBridge
+                                controller: app
+                                model: xrefsModel
+                            }
+                        }
                     }
 
-                    IrPane {
-                        id: irPane
-                        SplitView.preferredWidth: 480
-                        SplitView.minimumWidth: 300
+                    // Right-hand Facts & Evidence Inspector
+                    FactsInspector {
+                        id: factsInspector
+                        visible: root.showFactsInspector
+                        SplitView.preferredWidth: 308
+                        SplitView.minimumWidth: 250
+                        SplitView.maximumWidth: 440
                         theme: themeBridge
                         controller: app
-                        model: irModel
+                        factsModel: factsModel
+                        stackModel: stackModel
+                        onRequestRename: root.openRenameAtCursor()
+                        onRequestComment: root.openCommentAtCursor()
+                        onRequestReject: root.openRejectCurrentFunction()
                     }
                 }
             }
@@ -393,11 +707,19 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
 
                 Text {
-                    visible: app.cursorVaHex.length > 0
-                    text: "Cursor: " + app.cursorVaHex
+                    visible: app.cursorLocationLabel.length > 0
+                    text: "Cursor: " + app.cursorLocationLabel
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.fontSizeSm
                     color: themeBridge.textSecondary
+                }
+
+                Text {
+                    visible: app.hasBinary
+                    text: app.persistenceStatus
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fontSizeSm
+                    color: app.unsavedEdits > 0 ? themeBridge.accent : themeBridge.textMuted
                 }
 
                 Text {
@@ -405,13 +727,6 @@ ApplicationWindow {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fontSizeSm
                     color: themeBridge.textMuted
-                }
-
-                Text {
-                    text: "Diagnostics: " + (app.diagnosticsOptIn ? "On" : "Off")
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fontSizeSm
-                    color: app.diagnosticsOptIn ? themeBridge.confCertain : themeBridge.textMuted
                 }
             }
         }
@@ -504,6 +819,12 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    EditDialogs {
+        id: editDialogs
+        theme: themeBridge
+        controller: app
     }
 
     CommandPalette {

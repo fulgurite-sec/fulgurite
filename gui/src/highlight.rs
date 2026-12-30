@@ -5,6 +5,7 @@
 //! exact provenance (`origin_vas`) parsing for synchronized cursor highlighting.
 
 use fg_service::disasm::Line;
+use fg_service::hex::HexByteState;
 use fg_service::ir::{Flow, IrFunctionReport, TokenKind};
 use fg_theme::ThemePalette;
 use std::fmt::Write;
@@ -16,6 +17,8 @@ pub struct DisasmRowData {
     pub row_kind: &'static str,
     /// Virtual address of this row.
     pub va: u64,
+    /// Raw machine-code byte length (`0` for labels/regions).
+    pub byte_len: usize,
     /// Formatted hex bytes (empty for labels/regions).
     pub bytes_hex: String,
     /// Typed tokens for theme-reactive rich-text rendering.
@@ -28,6 +31,8 @@ pub struct DisasmRowData {
     pub target_va: Option<u64>,
     /// True if a label starts inside this instruction.
     pub overlaps_label: bool,
+    /// Optional analyst comment attached to `va`.
+    pub comment: Option<String>,
 }
 
 impl DisasmRowData {
@@ -38,12 +43,14 @@ impl DisasmRowData {
             Line::Region { name, start, end } => Self {
                 row_kind: "region",
                 va: start.0,
+                byte_len: 0,
                 bytes_hex: String::new(),
                 tokens: Vec::new(),
                 flow: None,
                 plain_text: format!("{name}  [0x{:x}..0x{:x})", start.0, end.0),
                 target_va: None,
                 overlaps_label: false,
+                comment: None,
             },
             Line::Label { va, names, .. } => {
                 let label = names
@@ -53,17 +60,20 @@ impl DisasmRowData {
                 Self {
                     row_kind: "label",
                     va: va.0,
+                    byte_len: 0,
                     bytes_hex: String::new(),
                     tokens: Vec::new(),
                     flow: None,
                     plain_text: format!("{label}:"),
                     target_va: None,
                     overlaps_label: false,
+                    comment: None,
                 }
             }
             Line::Insn(il) => {
-                let mut bytes_hex = String::with_capacity(il.insn.bytes.as_slice().len() * 3);
-                for (i, b) in il.insn.bytes.as_slice().iter().enumerate() {
+                let raw = il.insn.bytes.as_slice();
+                let mut bytes_hex = String::with_capacity(raw.len() * 3);
+                for (i, b) in raw.iter().enumerate() {
                     if i > 0 {
                         bytes_hex.push(' ');
                     }
@@ -84,12 +94,14 @@ impl DisasmRowData {
                 Self {
                     row_kind: "insn",
                     va: il.insn.va.0,
+                    byte_len: raw.len(),
                     bytes_hex,
                     tokens,
                     flow: Some(il.insn.flow),
                     plain_text,
                     target_va,
                     overlaps_label: il.overlaps_label,
+                    comment: None,
                 }
             }
             Line::Bad { va, bytes, error } => {
@@ -103,23 +115,27 @@ impl DisasmRowData {
                 Self {
                     row_kind: "bad",
                     va: va.0,
+                    byte_len: bytes.len(),
                     bytes_hex,
                     tokens: Vec::new(),
                     flow: None,
                     plain_text: format!("db ({error})"),
                     target_va: None,
                     overlaps_label: false,
+                    comment: None,
                 }
             }
             _ => Self {
                 row_kind: "bad",
                 va: 0,
+                byte_len: 0,
                 bytes_hex: String::new(),
                 tokens: Vec::new(),
                 flow: None,
                 plain_text: String::new(),
                 target_va: None,
                 overlaps_label: false,
+                comment: None,
             },
         }
     }
@@ -251,9 +267,114 @@ pub fn render_disasm_html(row: &DisasmRowData, palette: &ThemePalette) -> String
                     }
                 }
             }
+            if let Some(ref cmt) = row.comment
+                && !cmt.trim().is_empty()
+            {
+                let _ = write!(
+                    out,
+                    "&nbsp;&nbsp;<span style=\"color:{comment_color};font-style:italic;\">; {}</span>",
+                    escape_html(cmt.trim())
+                );
+            }
             out
         }
     }
+}
+
+/// Renders one 16-byte hex row as Qt RichText HTML, highlighting bytes inside
+/// `[sel_start, sel_end)` with high-contrast theme colors.
+#[must_use]
+pub fn render_hex_bytes_html(
+    bytes: &[u8],
+    states: &[HexByteState],
+    row_va: u64,
+    sel_start: u64,
+    sel_end: u64,
+    palette: &ThemePalette,
+) -> String {
+    let mut out = String::with_capacity(bytes.len() * 48);
+    let accent_bg = palette.accent.to_hex_rgb();
+    let accent_fg = palette.accent_fg.to_hex_rgb();
+    let text_primary = palette.text_primary.to_hex_rgb();
+    let text_muted = palette.text_muted.to_hex_rgb();
+    let bss_color = palette.syntax_bytes.to_hex_rgb();
+
+    for (idx, (&b, &st)) in bytes.iter().zip(states.iter()).enumerate() {
+        if idx > 0 {
+            out.push_str("&nbsp;");
+            if idx == 8 {
+                out.push_str("&nbsp;");
+            }
+        }
+        let va = row_va.saturating_add(idx as u64);
+        let selected = sel_start < sel_end && va >= sel_start && va < sel_end;
+        let cell = match st {
+            HexByteState::Unmapped => "--".to_string(),
+            HexByteState::Mapped | HexByteState::BssZero => format!("{b:02x}"),
+        };
+        if selected {
+            let _ = write!(
+                out,
+                "<span style=\"background-color:{accent_bg};color:{accent_fg};font-weight:700;\">{cell}</span>"
+            );
+        } else {
+            let color = match st {
+                HexByteState::Mapped if b == 0 => &text_muted,
+                HexByteState::Mapped => &text_primary,
+                HexByteState::BssZero => &bss_color,
+                HexByteState::Unmapped => &text_muted,
+            };
+            let _ = write!(out, "<span style=\"color:{color};\">{cell}</span>");
+        }
+    }
+    out
+}
+
+/// Renders one 16-byte ASCII preview column as Qt RichText HTML, highlighting
+/// bytes inside `[sel_start, sel_end)`.
+#[must_use]
+pub fn render_hex_ascii_html(
+    bytes: &[u8],
+    states: &[HexByteState],
+    row_va: u64,
+    sel_start: u64,
+    sel_end: u64,
+    palette: &ThemePalette,
+) -> String {
+    let mut out = String::with_capacity(bytes.len() * 40);
+    let accent_bg = palette.accent.to_hex_rgb();
+    let accent_fg = palette.accent_fg.to_hex_rgb();
+    let text_primary = palette.text_primary.to_hex_rgb();
+    let text_muted = palette.text_muted.to_hex_rgb();
+
+    for (idx, (&b, &st)) in bytes.iter().zip(states.iter()).enumerate() {
+        let va = row_va.saturating_add(idx as u64);
+        let selected = sel_start < sel_end && va >= sel_start && va < sel_end;
+        let printable = st == HexByteState::Mapped && matches!(b, 0x20..=0x7e);
+        let ch = if printable { b as char } else { '.' };
+        let escaped = match ch {
+            ' ' => "&nbsp;".to_string(),
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            '"' => "&quot;".to_string(),
+            _ => ch.to_string(),
+        };
+        if selected {
+            let _ = write!(
+                out,
+                "<span style=\"background-color:{accent_bg};color:{accent_fg};font-weight:700;\">{escaped}</span>"
+            );
+        } else {
+            let color = if printable {
+                &text_primary
+            } else {
+                &text_muted
+            };
+            let _ = write!(out, "<span style=\"color:{color};\">{escaped}</span>");
+        }
+    }
+    out
 }
 
 /// Parses `report.body_text` (formatted with `show_origins: true`) into structured
@@ -586,6 +707,7 @@ mod tests {
         let drow = DisasmRowData {
             row_kind: "insn",
             va: 0x401000,
+            byte_len: 5,
             bytes_hex: "e8 10 00 00 00".into(),
             tokens: vec![
                 (TokenKind::Mnemonic, "call".into()),
@@ -598,10 +720,12 @@ mod tests {
             plain_text: "call <puts@plt>".into(),
             target_va: Some(0x401015),
             overlaps_label: false,
+            comment: Some("log banner <v1>".into()),
         };
         let html = render_disasm_html(&drow, &pal);
         assert!(html.contains(&pal.syntax_flow.to_hex_rgb()));
         assert!(html.contains("&lt;puts@plt&gt;"));
+        assert!(html.contains("; log banner &lt;v1&gt;"));
 
         let ir_row = IrRowData {
             row_kind: "inst",
@@ -614,5 +738,29 @@ mod tests {
         assert!(!hidden.contains("mir.sccp"));
         let shown = render_ir_html(&ir_row, &pal, true);
         assert!(shown.contains("mir.sccp"));
+    }
+
+    #[test]
+    fn hex_highlighting_marks_exact_selected_byte_range() {
+        let pal = default_theme().palette;
+        let bytes = [
+            0x48, 0x89, 0xe5, 0x41, 0x42, 0x00, 0x00, 0x00, 0x50, 0x51, 0x52, 0x53, 0x00, 0x00,
+            0x00, 0x00,
+        ];
+        let mut states = [HexByteState::Mapped; 16];
+        states[14] = HexByteState::BssZero;
+        states[15] = HexByteState::Unmapped;
+
+        let hex_html = render_hex_bytes_html(&bytes, &states, 0x401000, 0x401002, 0x401005, &pal);
+        assert!(hex_html.contains("background-color:"));
+        assert!(hex_html.contains(">e5<"));
+        assert!(hex_html.contains(">41<"));
+        assert!(hex_html.contains(">42<"));
+        assert!(hex_html.contains(">--<"));
+
+        let asc_html = render_hex_ascii_html(&bytes, &states, 0x401000, 0x401003, 0x401005, &pal);
+        assert!(asc_html.contains("background-color:"));
+        assert!(asc_html.contains(">A<"));
+        assert!(asc_html.contains(">B<"));
     }
 }
