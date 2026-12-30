@@ -729,6 +729,12 @@ impl qobject::AppController {
                 self.as_mut().set_graph_busy(false);
                 self.as_mut().set_graph_status_banner(QString::from(""));
                 self.as_mut().graph_updated();
+                if self.rust().smoke_test {
+                    let qt_quit = self.qt_thread();
+                    let _ = qt_quit.queue(|mut obj| {
+                        obj.as_mut().smoke_test_finished();
+                    });
+                }
             }
             GraphEvent::Cancelled { generation } => {
                 if generation != latest_gen {
@@ -750,6 +756,12 @@ impl qobject::AppController {
                     .set_graph_status_banner(QString::from(message.as_str()));
                 push_console("warn", message);
                 self.as_mut().console_updated();
+                if self.rust().smoke_test {
+                    let qt_quit = self.qt_thread();
+                    let _ = qt_quit.queue(|mut obj| {
+                        obj.as_mut().smoke_test_finished();
+                    });
+                }
             }
         }
     }
@@ -916,7 +928,11 @@ impl qobject::AppController {
                 }
                 self.as_mut().apply_function_loaded(info);
                 if self.rust().smoke_test {
-                    self.as_mut().smoke_test_finished();
+                    if self.rust().selected_function_va != 0 {
+                        self.as_mut().activate_graph_view(true);
+                    } else {
+                        self.as_mut().smoke_test_finished();
+                    }
                 }
             }
             WorkerEvent::CursorInspected(info) => {

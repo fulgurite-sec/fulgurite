@@ -523,6 +523,22 @@ Rectangle {
                 height: Math.max(1, graphModel.boundsHeight)
                 visible: graphModel.rowTotal > 0
 
+                // Subtle accent glow underneath edges incident to the selected block
+                Shape {
+                    anchors.fill: parent
+                    preferredRendererType: Shape.CurveRenderer
+                    containsMode: Shape.BoundingRectContains
+                    opacity: 0.38
+
+                    ShapePath {
+                        fillColor: "transparent"
+                        strokeColor: theme.accent
+                        strokeWidth: 5.5
+                        capStyle: ShapePath.RoundCap
+                        PathSvg { path: graphModel.selectedEdgesPath }
+                    }
+                }
+
                 // GPU-accelerated batched Bezier edges + arrowheads via CurveRenderer
                 Shape {
                     id: edgesShape
@@ -601,20 +617,6 @@ Rectangle {
                         strokeColor: "transparent"
                         PathSvg { path: graphModel.arrowsIndirectPath }
                     }
-
-                    // 6. Selected-block incident edge highlight overlay
-                    ShapePath {
-                        fillColor: "transparent"
-                        strokeColor: theme.accent
-                        strokeWidth: 2.6
-                        capStyle: ShapePath.RoundCap
-                        PathSvg { path: graphModel.selectedEdgesPath }
-                    }
-                    ShapePath {
-                        fillColor: theme.accent
-                        strokeColor: "transparent"
-                        PathSvg { path: graphModel.selectedArrowsPath }
-                    }
                 }
 
                 // Basic Block Cards
@@ -622,20 +624,6 @@ Rectangle {
                     model: view.graphModel
                     delegate: BasicBlockCard {
                         required property int index
-                        required property string label
-                        required property string startHex
-                        required property real blockX
-                        required property real blockY
-                        required property real blockWidth
-                        required property real blockHeight
-                        required property bool isEntry
-                        required property bool noReturnCall
-                        required property bool badDecode
-                        required property bool unresolvedIndirect
-                        required property int hiddenPreds
-                        required property int hiddenSuccs
-                        required property int lineCount
-                        required property string bodyHtml
 
                         theme: view.theme
                         blockIndex: index
