@@ -33,6 +33,29 @@ use std::cell::RefCell;
 /// Longest valid x86 instruction; anything longer raises `#UD`.
 pub const MAX_INSN_LEN: usize = 15;
 
+/// 32-byte aligned single-instruction buffer.
+///
+/// Because `2^32` is a multiple of 32 and `MAX_INSN_LEN == 15`, this buffer
+/// can never straddle or end on a 4 GiB address boundary, working around
+/// `iced-x86 1.21.0`'s non-wrapping `self.data_ptr as u32 - data_ptr as u32`
+/// in debug builds.
+#[repr(align(32))]
+pub(crate) struct AlignedInsn(pub(crate) [u8; MAX_INSN_LEN]);
+
+/// Returns `true` if `[start, start + len]` crosses or lands on a 4 GiB
+/// address boundary.
+#[inline]
+pub(crate) fn range_crosses_4gib(start: u64, len: usize) -> bool {
+    let end = start.wrapping_add(len as u64);
+    (start >> 32) != (end >> 32)
+}
+
+/// Returns `true` if `bytes` crosses or ends on a 4 GiB address boundary.
+#[inline]
+pub(crate) fn crosses_4gib(bytes: &[u8]) -> bool {
+    range_crosses_4gib(bytes.as_ptr() as usize as u64, bytes.len())
+}
+
 /// Decoder options. MPX is on so the `bnd` prefix (F2 before branches, still
 /// emitted in older PLT stubs) is shown as hardware decodes it.
 const DECODER_OPTIONS: u32 = DecoderOptions::MPX;
@@ -106,7 +129,14 @@ impl X86 {
         if bytes.is_empty() {
             return Err(DecodeError::Truncated);
         }
-        let mut decoder = Decoder::with_ip(bitness, bytes, va.0, DECODER_OPTIONS);
+        let mut scratch = AlignedInsn([0u8; MAX_INSN_LEN]);
+        let slice = if crosses_4gib(bytes) {
+            scratch.0[..bytes.len()].copy_from_slice(bytes);
+            &scratch.0[..bytes.len()]
+        } else {
+            bytes
+        };
+        let mut decoder = Decoder::with_ip(bitness, slice, va.0, DECODER_OPTIONS);
         let mut instr = Instruction::default();
         decoder.decode_out(&mut instr);
         match decoder.last_error() {
@@ -122,9 +152,9 @@ impl X86 {
     /// mode at the end of a section). Decoding again with zero padding tells a
     /// cut-off instruction from an invalid one.
     fn why_short(bytes: &[u8], va: Va, bitness: u32) -> DecodeError {
-        let mut padded = [0u8; MAX_INSN_LEN];
-        padded[..bytes.len()].copy_from_slice(bytes);
-        let mut decoder = Decoder::with_ip(bitness, &padded, va.0, DECODER_OPTIONS);
+        let mut padded = AlignedInsn([0u8; MAX_INSN_LEN]);
+        padded.0[..bytes.len()].copy_from_slice(bytes);
+        let mut decoder = Decoder::with_ip(bitness, &padded.0, va.0, DECODER_OPTIONS);
         let instr = decoder.decode();
         match decoder.last_error() {
             DecoderError::None if instr.len() > bytes.len() => DecodeError::Truncated,
@@ -753,5 +783,21 @@ impl FormatterOutput for Tokens {
         kind: FormatterTextKind,
     ) {
         self.push(token_kind(text, kind), text, Some(value));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn four_gib_boundary_detection_and_aligned_buffer() {
+        assert!(!range_crosses_4gib(0x7f00_ffff_fff0, MAX_INSN_LEN));
+        assert!(range_crosses_4gib(0x7f00_ffff_fff1, MAX_INSN_LEN));
+        assert!(range_crosses_4gib(0x7f00_ffff_fff0, MAX_INSN_LEN + 1));
+        assert!(!range_crosses_4gib(0x7f00_0000_0000, 4096));
+
+        let buf = AlignedInsn([0x90; MAX_INSN_LEN]);
+        assert!(!crosses_4gib(&buf.0));
     }
 }
