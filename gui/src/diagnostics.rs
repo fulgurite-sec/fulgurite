@@ -1,0 +1,423 @@
+// SPDX-FileCopyrightText: 2026 MD Naved Raja Khan
+// SPDX-License-Identifier: Apache-2.0
+
+//! GUI configuration persistence and strict zero-PII confidence diagnostics.
+//!
+//! Diagnostic payloads contain only fixed enum tags and quantized/aggregate
+//! numeric calibration counts. They never include hostnames, usernames, OS
+//! details, machine IDs, locale/timezone, file paths, file hashes, symbol
+//! names, strings, virtual addresses, or raw binary bytes.
+
+use fg_service::core::ArchId;
+use fg_service::facts::Bucket;
+use fg_service::functions::FunctionInfo;
+use fg_service::loader::Format;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// Persistent user preferences for `fulg-gui`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuiConfig {
+    /// Active theme slug identifier (defaults to `"fulgurite-obsidian"`).
+    #[serde(default = "default_theme_id")]
+    pub active_theme_id: String,
+    /// Disassembly syntax (`"intel"` or `"att"`).
+    #[serde(default = "default_syntax_mode")]
+    pub syntax_mode: String,
+    /// When `false` (default), the startup diagnostics prompt is shown on every launch.
+    #[serde(default)]
+    pub diagnostics_prompt_suppressed: bool,
+    /// Whether the user opted in to sharing anonymous confidence calibration stats.
+    #[serde(default)]
+    pub diagnostics_opt_in: bool,
+    /// Optional HTTPS collector endpoint URL (`None` = local preview only).
+    #[serde(default)]
+    pub diagnostics_endpoint: Option<String>,
+}
+
+fn default_theme_id() -> String {
+    "fulgurite-obsidian".to_string()
+}
+
+fn default_syntax_mode() -> String {
+    "intel".to_string()
+}
+
+impl Default for GuiConfig {
+    fn default() -> Self {
+        Self {
+            active_theme_id: default_theme_id(),
+            syntax_mode: default_syntax_mode(),
+            diagnostics_prompt_suppressed: false,
+            diagnostics_opt_in: false,
+            diagnostics_endpoint: None,
+        }
+    }
+}
+
+impl GuiConfig {
+    /// Default config path (`$XDG_CONFIG_HOME/fulgurite/gui.json` or
+    /// `$HOME/.config/fulgurite/gui.json`).
+    #[must_use]
+    pub fn default_path() -> PathBuf {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".config"))
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("fulgurite").join("gui.json")
+    }
+
+    /// Loads config from `path`, returning [`GuiConfig::default`] if missing or corrupt.
+    #[must_use]
+    pub fn load_or_default(path: &Path) -> Self {
+        let Ok(bytes) = fs::read(path) else {
+            return Self::default();
+        };
+        serde_json::from_slice::<Self>(&bytes).unwrap_or_default()
+    }
+
+    /// Atomically persists config to `path` via temp file + `sync_all` + rename.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create config dir {}: {e}", parent.display()))?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let payload =
+            serde_json::to_vec_pretty(self).map_err(|e| format!("serialize GUI config: {e}"))?;
+        let mut file = fs::File::create(&tmp)
+            .map_err(|e| format!("create temp config {}: {e}", tmp.display()))?;
+        file.write_all(&payload)
+            .map_err(|e| format!("write temp config {}: {e}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync temp config {}: {e}", tmp.display()))?;
+        drop(file);
+        fs::rename(&tmp, path).map_err(|e| format!("rename config {}: {e}", path.display()))?;
+        Ok(())
+    }
+
+    /// Effective HTTPS diagnostics endpoint (prefers valid `FULGURITE_DIAGNOSTICS_ENDPOINT`
+    /// env override, otherwise configured endpoint).
+    #[must_use]
+    pub fn effective_endpoint(&self) -> Option<String> {
+        if let Ok(env_url) = std::env::var("FULGURITE_DIAGNOSTICS_ENDPOINT") {
+            let trimmed = env_url.trim();
+            if trimmed.starts_with("https://") {
+                return Some(trimmed.to_string());
+            }
+        }
+        self.diagnostics_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| u.starts_with("https://"))
+            .map(ToString::to_string)
+    }
+}
+
+/// Fixed binary container format enum (zero free-form strings).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormatTag {
+    Elf,
+    Pe,
+    Unknown,
+}
+
+impl From<Format> for FormatTag {
+    fn from(fmt: Format) -> Self {
+        match fmt {
+            Format::Elf => FormatTag::Elf,
+            Format::Pe => FormatTag::Pe,
+            _ => FormatTag::Unknown,
+        }
+    }
+}
+
+/// Fixed target architecture enum.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchTag {
+    X86,
+    X86_64,
+    Aarch64,
+    Unknown,
+}
+
+impl From<ArchId> for ArchTag {
+    fn from(arch: ArchId) -> Self {
+        match arch {
+            ArchId::X86 => ArchTag::X86,
+            ArchId::X86_64 => ArchTag::X86_64,
+            ArchId::Aarch64 => ArchTag::Aarch64,
+            _ => ArchTag::Unknown,
+        }
+    }
+}
+
+/// Quantized function-count bucket so exact counts cannot fingerprint rare binaries.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SizeBucket {
+    B0,
+    B1_10,
+    B11_100,
+    B101_1000,
+    B1001_10000,
+    B10001Plus,
+}
+
+impl SizeBucket {
+    #[must_use]
+    pub fn from_count(n: usize) -> Self {
+        match n {
+            0 => Self::B0,
+            1..=10 => Self::B1_10,
+            11..=100 => Self::B11_100,
+            101..=1000 => Self::B101_1000,
+            1001..=10000 => Self::B1001_10000,
+            _ => Self::B10001Plus,
+        }
+    }
+}
+
+/// Quantized analysis latency bucket.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LatencyBucket {
+    Lt50ms,
+    Ms50_250,
+    Ms250_1000,
+    S1_5,
+    S5_30,
+    Gt30s,
+}
+
+impl LatencyBucket {
+    #[must_use]
+    pub fn from_millis(ms: u64) -> Self {
+        match ms {
+            0..=49 => Self::Lt50ms,
+            50..=249 => Self::Ms50_250,
+            250..=999 => Self::Ms250_1000,
+            1000..=4999 => Self::S1_5,
+            5000..=29999 => Self::S5_30,
+            _ => Self::Gt30s,
+        }
+    }
+}
+
+/// Aggregate confidence bucket counts across recovered functions.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfidenceHistogram {
+    pub certain: u32,
+    pub strong: u32,
+    pub weak: u32,
+    pub guess: u32,
+}
+
+/// Aggregate pass provenance counts across recovered functions.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProvenanceCounts {
+    pub seeds: u32,
+    pub cfg_calls: u32,
+    pub cfg_unwind: u32,
+    pub cfg_prologue: u32,
+    pub cfg_jump_table: u32,
+    pub other: u32,
+}
+
+/// Strict zero-PII confidence calibration report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticReport {
+    pub schema_version: u32,
+    pub fulgurite_version: String,
+    pub target_format: FormatTag,
+    pub target_arch: ArchTag,
+    pub is_stripped: bool,
+    pub function_count_bucket: SizeBucket,
+    pub confidence_histogram: ConfidenceHistogram,
+    pub provenance_counts: ProvenanceCounts,
+    pub unresolved_indirect_jumps: u32,
+    pub no_return_functions: u32,
+    pub analysis_ms_bucket: LatencyBucket,
+}
+
+impl DiagnosticReport {
+    /// Sample payload shown in the startup prompt before any binary is opened.
+    #[must_use]
+    pub fn empty_preview() -> Self {
+        Self {
+            schema_version: 1,
+            fulgurite_version: env!("CARGO_PKG_VERSION").to_string(),
+            target_format: FormatTag::Unknown,
+            target_arch: ArchTag::Unknown,
+            is_stripped: false,
+            function_count_bucket: SizeBucket::B0,
+            confidence_histogram: ConfidenceHistogram::default(),
+            provenance_counts: ProvenanceCounts::default(),
+            unresolved_indirect_jumps: 0,
+            no_return_functions: 0,
+            analysis_ms_bucket: LatencyBucket::Lt50ms,
+        }
+    }
+
+    /// Aggregates anonymous confidence calibration metrics from one analysis run.
+    #[must_use]
+    pub fn from_analysis(
+        format: Format,
+        arch: ArchId,
+        is_stripped: bool,
+        functions: &[FunctionInfo],
+        elapsed_ms: u64,
+    ) -> Self {
+        let mut hist = ConfidenceHistogram::default();
+        let mut prov = ProvenanceCounts::default();
+        let mut unresolved = 0u32;
+        let mut noret = 0u32;
+
+        for f in functions {
+            match f.bucket {
+                Bucket::Certain => hist.certain = hist.certain.saturating_add(1),
+                Bucket::Strong => hist.strong = hist.strong.saturating_add(1),
+                Bucket::Weak => hist.weak = hist.weak.saturating_add(1),
+                Bucket::Guess => hist.guess = hist.guess.saturating_add(1),
+            }
+            match f.found_by.as_str() {
+                "seeds" => prov.seeds = prov.seeds.saturating_add(1),
+                "cfg.calls" => prov.cfg_calls = prov.cfg_calls.saturating_add(1),
+                "cfg.unwind" => prov.cfg_unwind = prov.cfg_unwind.saturating_add(1),
+                "cfg.prologue" => prov.cfg_prologue = prov.cfg_prologue.saturating_add(1),
+                "cfg.jump_table" => prov.cfg_jump_table = prov.cfg_jump_table.saturating_add(1),
+                _ => prov.other = prov.other.saturating_add(1),
+            }
+            if f.unresolved_jumps {
+                unresolved = unresolved.saturating_add(1);
+            }
+            if !f.no_return.is_empty() {
+                noret = noret.saturating_add(1);
+            }
+        }
+
+        Self {
+            schema_version: 1,
+            fulgurite_version: env!("CARGO_PKG_VERSION").to_string(),
+            target_format: FormatTag::from(format),
+            target_arch: ArchTag::from(arch),
+            is_stripped,
+            function_count_bucket: SizeBucket::from_count(functions.len()),
+            confidence_histogram: hist,
+            provenance_counts: prov,
+            unresolved_indirect_jumps: unresolved,
+            no_return_functions: noret,
+            analysis_ms_bucket: LatencyBucket::from_millis(elapsed_ms),
+        }
+    }
+
+    /// Pretty-printed JSON shown verbatim in the Diagnostics Prompt preview box.
+    #[must_use]
+    pub fn to_pretty_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fg_service::core::Va;
+    use fg_service::facts::Status;
+
+    #[test]
+    fn config_defaults_and_atomic_roundtrip() {
+        let def = GuiConfig::default();
+        assert!(!def.diagnostics_prompt_suppressed);
+        assert!(!def.diagnostics_opt_in);
+        assert_eq!(def.active_theme_id, "fulgurite-obsidian");
+        assert_eq!(def.syntax_mode, "intel");
+        assert!(def.diagnostics_endpoint.is_none());
+
+        let dir = std::env::temp_dir().join(format!("fg-gui-cfg-test-{}", std::process::id()));
+        let path = dir.join("gui.json");
+        let cfg = GuiConfig {
+            active_theme_id: "catppuccin-mocha".into(),
+            syntax_mode: "att".into(),
+            diagnostics_prompt_suppressed: true,
+            diagnostics_opt_in: true,
+            diagnostics_endpoint: Some("https://telemetry.example/v1/report".into()),
+        };
+        cfg.save(&path).expect("save config");
+        let loaded = GuiConfig::load_or_default(&path);
+        assert_eq!(loaded, cfg);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diagnostic_payload_contains_zero_pii_keys() {
+        let funcs = vec![
+            FunctionInfo {
+                entry: Va(0x401000),
+                name: Some("secret_proprietary_name".into()),
+                blocks: 4,
+                code_bytes: 96,
+                status: Status::Declared,
+                confidence: 1.0,
+                bucket: Bucket::Certain,
+                found_by: "seeds".into(),
+                evidence: vec!["/home/user/secret.bin".into()],
+                unresolved_jumps: false,
+                no_return: Vec::new(),
+            },
+            FunctionInfo {
+                entry: Va(0x401100),
+                name: None,
+                blocks: 2,
+                code_bytes: 32,
+                status: Status::Inferred,
+                confidence: 0.85,
+                bucket: Bucket::Strong,
+                found_by: "cfg.calls".into(),
+                evidence: Vec::new(),
+                unresolved_jumps: true,
+                no_return: vec!["calls exit".into()],
+            },
+        ];
+
+        let report =
+            DiagnosticReport::from_analysis(Format::Elf, ArchId::X86_64, true, &funcs, 120);
+        let json = report.to_pretty_json();
+
+        // Must never leak names, paths, addresses, hashes, hostnames, or usernames.
+        for forbidden in [
+            "secret_proprietary_name",
+            "/home/user",
+            "401000",
+            "401100",
+            "hostname",
+            "username",
+            "sha256",
+            "path",
+            "locale",
+            "timezone",
+        ] {
+            assert!(
+                !json.contains(forbidden),
+                "diagnostic payload leaked forbidden token {forbidden:?}: {json}"
+            );
+        }
+
+        assert_eq!(report.function_count_bucket, SizeBucket::B1_10);
+        assert_eq!(report.confidence_histogram.certain, 1);
+        assert_eq!(report.confidence_histogram.strong, 1);
+        assert_eq!(report.provenance_counts.seeds, 1);
+        assert_eq!(report.provenance_counts.cfg_calls, 1);
+        assert_eq!(report.unresolved_indirect_jumps, 1);
+        assert_eq!(report.no_return_functions, 1);
+        assert_eq!(report.analysis_ms_bucket, LatencyBucket::Ms50_250);
+    }
+}
