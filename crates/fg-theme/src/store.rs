@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 pub const MAX_SAVED_THEME_BYTES: usize = 256 * 1024;
 const MAX_ID_LEN: usize = 96;
 
-/// Default user themes directory (`$XDG_DATA_HOME/fulgurite/themes` or
-/// `$HOME/.local/share/fulgurite/themes`).
+/// Default user themes directory (`$XDG_DATA_HOME/fulgurite/themes`,
+/// `$HOME/.local/share/fulgurite/themes`, or `%LOCALAPPDATA%\fulgurite\themes` on Windows).
 #[must_use]
 pub fn default_themes_dir() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
@@ -23,6 +23,16 @@ pub fn default_themes_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
+        })
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
                 .filter(|v| !v.is_empty())
                 .map(|h| PathBuf::from(h).join(".local").join("share"))
         })

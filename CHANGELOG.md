@@ -2,6 +2,92 @@
 
 ## Unreleased
 
+## 0.3.0 (2026-12-30)
+
+Intermediate-representation and native desktop GUI release: completes **Milestone M2
+(IR stack)** and **Milestone M3 (Native Desktop GUI v1 — `fulg-gui`)**. Adds a
+bit-exact, real-CPU-verified LIR/MIR/SSA stack for x86-64, x86-32, and AArch64, a
+24-theme + VS Code-compatible theme engine (`fg-theme`), and a standalone native Rust +
+QML desktop workbench (`fulg-gui`) for Linux, macOS, and Windows.
+
+**Distribution & CLI policy starting in v0.3.0:** standalone `fulg` CLI release builds
+are retired from public releases. Each `v0.3.0` desktop GUI bundle includes `fulg-gui`
+(with bundled Qt 6.8 runtime) alongside the frozen `v0.2.0` `fulg` CLI binary; further
+CLI and headless automation improvements beyond `v0.2.0` are gated behind a subscription
+model. M1 function-recovery code is unchanged from `v0.2.0` (99.46% recall / 99.79%
+precision across 4,154 stripped binaries in
+[`docs/benchmark/v0.2.0`](https://github.com/fulgurite-sec/fulgurite/blob/v0.2.0/docs/benchmark/v0.2.0/README.md)).
+
+### Native Desktop GUI (`fulg-gui`, M3) (2026-12-30)
+
+- **Pure Rust + QML workbench (`gui/`):** standalone native desktop binary (`fulg-gui`,
+  `cxx-qt 0.10`, Qt Quick 6, zero hand-written C++ files) keeping all core crates
+  `#![forbid(unsafe_code)]` and independent of Qt6 for headless workspace builds.
+- **Synchronized 4-zone Workbench:** searchable/sortable Functions sidebar with
+  confidence badges, virtualized Linear Disassembly (`Intel`/`AT&T`), IR Inspector
+  (`LIR`/`MIR`, `SSA`, `Flat`/`Fold`, `Origins`), virtualized synced Hex View (exact
+  instruction/MIR byte highlighting, VA and `off:0x...` navigation), incoming/outgoing
+  Xrefs (`Fn`/`Cursor` scope), right-hand Facts & Evidence Inspector, and visual Stack
+  Frame layout with clickable slot jumps.
+- **GPU-rendered interactive CFG Graph:** deterministic Sugiyama layered layout
+  (`fg-analysis::graph_layout`) with 1D contiguous-cluster horizontal centering,
+  batched `QtQuick.Shapes` (`Shape.CurveRenderer`) cubic Bezier edges (True / False /
+  Loop-Unconditional / Indirect jump-table stubs), `Asm | MIR` block toggle, floating
+  interactive minimap, and 3-mode large-function handling (`> 1,000` blocks: default
+  Neighborhood view, Fast Layout, and cancellable Full layout via `AtomicBool`).
+- **Binary Overview, Strings & Symbols:** immediate post-open Overview tab showing
+  binary identity, clickable entry VA, SHA-256 copy, full `MitigationReport` with
+  verbatim evidence and 1-click file-offset jumps to Hex View, loader-truth segments vs
+  advisory sections (red RWX highlights), header fields with byte spans, severity-sorted
+  anomalies, plus virtualized searchable Strings (ASCII/UTF-16LE/UTF-16BE with xref
+  counts) and Symbols tables.
+- **Live edits, persistence, keybinds & diagnostics:** live Rename (`N`), inline
+  Comment (`;`), and sticky Function Rejection with Undo/Redo (`Ctrl+Z`/`Ctrl+Shift+Z`)
+  and project save/reload (`Ctrl+S` writing `fg-store` SQLite cache + VA-sorted JSONL
+  user layer); four keybind presets (*Fulgurite*, *IDA-like*, *Binja-like*,
+  *Ghidra-like*), Command Palette (`Ctrl+K`), Go-To (`G`), Settings dialog (`Ctrl+,`),
+  and an opt-in startup zero-PII confidence-calibration diagnostics prompt (enums and
+  numeric histograms only, payload preview, local preview only by default).
+- **Theme engine (`fg-theme`):** 24 curated built-in dark and light palettes (37
+  semantic RE tokens), pure-Rust bounds-checked VS Code `.vsix` (ZIP + RFC 1951
+  Inflate + CRC-32) and JSONC importer with WCAG 2.1 contrast repair, and explicit-action
+  Open VSX Theme Store search/install.
+- **Cross-platform release packaging & CI:** added dedicated `gui (Linux Qt6)` CI job
+  (`cargo fmt`, `qmllint`, `clippy -D warnings`, unit tests, offscreen `--smoke-test`)
+  and updated `.github/workflows/release.yml` to build, bundle Qt 6.8.3, verify in a
+  clean environment, and sign desktop GUI archives (with bundled frozen `v0.2.0` `fulg`
+  CLI) for Linux x86-64/AArch64, macOS Apple silicon/Intel, and Windows x86-64.
+
+### Milestone M2: IR Stack (2026-12-29 – 2026-12-30)
+
+- **LIR/MIR core (`fg-ir`):** Struct-of-Arrays arena (`Inst <= 32` B with interned
+  `PassIdx`), dense O(1) register `slot_table`s, multi-space memory (`Ram`, `Fs`, `Gs`),
+  first-class carry/overflow/parity/IEEE-754 scalar FP primitives (`Op::FRound`,
+  `FpNaNPolicy`), pooled `Op::Switch` and `CallData`, `ExplainLog`, structural and
+  Cooper-Harvey-Kennedy dominance `verify_ssa`, flat/folded formatter with layer-clean
+  `SymbolResolver`, and a host-independent concrete evaluator with per-bit `undef`
+  tracking and sparse 4 KiB paged memory.
+- **Real-CPU-verified lifters (`fg-arch-x86`, `fg-arch-arm64`):** bit-exact x86-64,
+  x86-32, and AArch64 LIR lifters verified via standalone C `ptrace`/trampoline
+  differential oracles on real hardware: **8,348 x86-64 checks** and **16 x86-32
+  checks** (0 mismatches) on Intel x86-64, **5,728 AArch64 checks** (0 mismatches in
+  1.36 s) on AWS Graviton4 silicon (`c8g.large`, Neoverse-V2), and **5,936 checks** (0
+  mismatches) under local QEMU, plus a native `ubuntu-24.04-arm` CI lifter oracle job.
+- **SSA, stack/ABI & MIR optimization (`fg-analysis`):** single-arena function lifting,
+  fully iterative Braun et al. (CC 2013) SSA with Tarjan SCC cycle cleanup, whole-SSA
+  affine stack-pointer tracking cross-checked against `.eh_frame` (`DW_CFA_*`) and PE
+  `.pdata`/`.xdata` (x64 + ARM64), calling-convention detection and ABI call lowering
+  (`fg-store` schema v2 with `CallingConv`/`StackFrame`/`StackSlot` facts), Braun stack
+  promotion, x86 + AArch64 NaN-exact flag/bit-slice folding, Wegman-Zadeck SCCP with
+  relocation-safe `.rodata` folding, and DCE — verified across **9,288 concrete
+  LIR-vs-MIR differential executions** (43 functions × 216 inputs, 0 mismatches, cutting
+  `-O0` IR size by 84–86% and `-O2` by 62–78%).
+- **Service API, fuzzing & verification (`fg-service`, `fuzz`):** `Session::ir` /
+  streaming `Session::ir_each`, `lift` and `ir_pipeline` libFuzzer targets (67,796
+  `lift` runs and 644 `ir_pipeline` runs, 0 crashes, 100% `verify_function`/`verify_ssa`),
+  and multi-arch stress lifting of **31,114 functions / 3,236,600 instructions** across
+  33 binaries (99.51% exact, 53,575 stack slots promoted, 0 panics in 75.56 s).
+
 ### DOI (2026-12-28)
 
 - 0.2.0 is archived on Zenodo. `CITATION.cff` and the README record the 0.2.0 DOI

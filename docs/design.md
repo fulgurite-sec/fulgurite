@@ -96,7 +96,7 @@ learn which questions to ask.
 - Swift and Objective-C language frontends.
 - Defeating commercial virtualising protectors (VMProtect/Themida) automatically. v1 provides the *tools* (traces, symbolic queries, custom passes), not a one-click unpacker.
 
-> **Planned (not built yet) — malware sample analysis and deobfuscation:** Handling hostile/packed malware samples and running opt-in deobfuscation passes (control-flow unflattening, opaque-predicate removal, MBA simplification, junk elimination; see §10.10, §16.6, §21.8) are core planned features of Fulgurite. They are intentionally deferred until the IR, decompiler, and dynamic foundations (M2–M4) are solid (scheduled for M6+).
+> **Planned (not built yet) — malware sample analysis and deobfuscation:** Handling hostile/packed malware samples and running opt-in deobfuscation passes (control-flow unflattening, opaque-predicate removal, MBA simplification, junk elimination; see §10.10, §16.6, §21.8) are core planned features of Fulgurite. They are intentionally deferred until the IR, GUI, decompiler, and dynamic foundations (M2–M5) are solid (scheduled for M7+).
 
 ### 0.4 Design principles
 
@@ -273,7 +273,7 @@ metric is function-boundary precision and recall on the x86-64 ELF corpus of
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
-│  Clients:   GUI (Tauri)   │  CLI `fulg`  │   Python (PyO3)   │  Plugins   │
+│  Clients:  GUI (Rust+QML) │  CLI `fulg`  │   Python (PyO3)   │  Plugins   │
 └──────────────┬────────────┴───────┬──────┴────────┬──────────┴─────┬──────┘
                │      Fulgurite RPC (versioned schema, streaming)     │
 ┌──────────────┴─────────────────────────────────────────────────────┴──────┐
@@ -1773,18 +1773,18 @@ that are already correct and well-tested are reused.
 
 | Option | Verdict |
 |---|---|
-| **Tauri v2 shell + TypeScript/React frontend** | ✅ Chosen. Rich per-token text, virtualised lists and dockable panes are mature on the web stack; the same frontend runs in a normal browser against `fulgurited` (remote analysis for free) |
-| Qt | ⚠️ What IDA and Binary Ninja use; excellent docking, but Rust bindings are immature |
+| **Pure Rust + QML (Qt Quick 6 via `cxx-qt`)** | ✅ Chosen (shipped in M3 / `v0.3.0`). Zero hand-written C++ files, zero browser/WebKit/Electron runtime overhead, compiles to a standalone native binary (`fulg-gui`) on Linux, macOS, and Windows with GPU-accelerated CFG rendering (`QtQuick.Shapes` `Shape.CurveRenderer`) and virtualized Rust `QAbstractListModel`s |
+| Tauri v2 + React | ❌ Rejected after M2: relies on WebKitGTK on Linux and introduces web-stack memory/packaging overhead |
 | egui | ⚠️ Very fast, pure Rust, but rich interactive text and accessibility are weaker |
-| Electron | fallback shell only (see risk below) |
+| Electron | ❌ Rejected: Chromium bundle size and memory footprint |
 
-Frontend pieces: React + TypeScript; TanStack Virtual for virtualised listings/hex; a dock
-layout library for panes; graph view drawn on Canvas/WebGL with layered (Sugiyama-style)
-layout computed in Rust so the CLI can export the same graphs as SVG.
-
-**Known risk:** on Linux, Tauri uses the system WebKitGTK, which can be slower than Chromium
-for very large DOMs. Mitigation: the frontend is shell-agnostic, so if profiling shows
-WebKitGTK as the bottleneck, swap the shell to Electron without touching frontend code.
+Frontend pieces: declarative QML (`QtQuick`, `Controls`, `Dialogs`, `Layouts`, `Shapes`)
+bound directly to `fg-service` and `fg-theme` in-process via `cxx-qt`, with 24 curated
+built-in themes plus VS Code `.vsix`/JSONC and opt-in Open VSX Theme Store compatibility.
+Layered Sugiyama CFG layout runs in Rust (`fg-analysis::graph_layout`) with 3 large-function
+modes (`> 1,000` blocks: Neighborhood default, Fast, and cancellable Full). The `gui/`
+package stays an independent Cargo workspace so headless core/CLI builds and MSRV 1.88
+never require Qt6.
 
 ### 22.7 Storage, formats, tooling
 
@@ -1802,26 +1802,27 @@ WebKitGTK as the bottleneck, swap the shell to Electron without touching fronten
 ```
 fulgurite/
 ├── crates/
-│   ├── fg-core/        # ids, arenas, Va, errors              (no internal deps)
+│   ├── fg-core/        # ids, arenas, Va, SHA-256, errors     (no internal deps)
+│   ├── fg-theme/       # 24 themes, VS Code .vsix/JSONC       (no internal deps)
 │   ├── fg-loader/      # ELF, PE                              → fg-core
 │   ├── fg-ir/          # Insn + Arch trait; LIR/MIR/HIR, SSA  → fg-core
 │   ├── fg-arch-x86/    # iced-x86 decode + own lifter         → fg-ir
 │   ├── fg-arch-arm64/  # generated decoder + own lifter       → fg-ir
 │   ├── fg-facts/       # Fact, confidence, resolution rules   → fg-core
-│   ├── fg-analysis/    # Salsa db, CFG, VSA, types, idioms    → all of the above
-│   ├── fg-decomp/      # structuring, token AST               → fg-analysis
-│   ├── fg-dynamic/     # emulator, RSP client, traces         → fg-analysis
-│   ├── fg-solve/       # MIR → SMT-LIB2, solver processes     → fg-analysis
-│   ├── fg-learn/       # Question Mode, Explain, practice     → fg-decomp, fg-dynamic
+│   ├── fg-analysis/    # CFG, xrefs, SSA, stack/ABI, MIR/SCCP, graph layout, strings → all of the above
+│   ├── fg-decomp/      # structuring, token AST (M4)          → fg-analysis
+│   ├── fg-dynamic/     # emulator, RSP client, traces (M5)    → fg-analysis
+│   ├── fg-solve/       # MIR → SMT-LIB2, solver processes (M7)→ fg-analysis
+│   ├── fg-learn/       # Question Mode, Explain, practice (M6)→ fg-decomp, fg-dynamic
 │   ├── fg-store/       # SQLite cache, JSONL user layer       → fg-facts
-│   ├── fg-service/     # the public service traits            → everything above
-│   ├── fulgurited/     # gRPC daemon                          → fg-service
+│   ├── fg-service/     # the public service API               → everything above
+│   ├── fulgurited/     # gRPC daemon (planned)                → fg-service
 │   ├── fg-cli/         # `fulg`                               → fg-service
-│   └── fg-py/          # PyO3 bindings                        → fg-service
-├── proto/              # fulgurite.v1 .proto schema
-├── catalog/            # Question Mode TOML files
-├── corpus/             # ground-truth programs + build scripts
-└── ui/                 # Tauri shell + React frontend
+│   └── fg-py/          # PyO3 bindings (planned)              → fg-service
+├── gui/                # Standalone Rust + QML desktop GUI (`fulg-gui`, cxx-qt / Qt Quick 6)
+├── proto/              # fulgurite.v1 .proto schema (planned)
+├── catalog/            # Question Mode TOML files (planned)
+└── corpus/             # ground-truth programs + build scripts
 ```
 
 ---
@@ -1832,13 +1833,14 @@ Each milestone ends with something usable on its own.
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
-| **M0: Inspect** | ELF + PE loaders, both decoders, `fulg` CLI that replaces `file`/`readelf -h -l -S -d`/`objdump -d`, checksec with evidence, anomaly reports | `fulg` output matches `readelf`/`objdump` on a corpus of system binaries (instruction text normalised); loaders survive 24 h of fuzzing without crashes |
-| **M1: Graph** | CFG recovery, seeds, jump tables, no-return, xrefs, fact store v1, SQLite cache | function-boundary recall ≥ 95% on stripped `-O2` gcc/clang corpus; every fact has evidence |
-| **M2: IR** | LIR lifters (both arches) + differential CPU testing, MIR, SSA, const-prop, stack tracking, explain log | lifter differential tests pass on all supported instructions; IL views in CLI |
-| **M3: Decompile** | type inference, struct recovery, idioms, structuring, token AST, confidence system v1, first GUI (listing, graph, pseudocode, hex) | recompile-and-compare passes on ≥ 80% of `-O0` corpus functions, ≥ 60% at `-O2`; calibration ECE tracked |
-| **M4: Dynamic** | LIR emulator, Linux syscall layer, GDB RSP client (incl. `rr`), traces + index, time-travel UI, observed facts | "who last wrote" queries answered < 100 ms on a 10 M-step trace |
-| **M5: Learn** | Question Mode + starter catalog, Shapes, Explain mode, stack-frame diagram, Explain-why, practice mode, profiles | a beginner answers the starter catalog questions faster with Question Mode than without (usability study) |
-| **M6: Advanced** | symbolic queries, type propagation review, diffing, git collaboration, plugin system, language frontends, deobfuscation passes, AI assistance | journeys B–D (§2) completed end-to-end on test binaries |
+| **M0: Inspect** *(done)* | ELF + PE loaders, both decoders, `fulg` CLI that replaces `file`/`readelf -h -l -S -d`/`objdump -d`, checksec with evidence, anomaly reports | `fulg` output matches `readelf`/`objdump` on a corpus of system binaries (instruction text normalised); loaders survive 24 h of fuzzing without crashes |
+| **M1: Graph** *(done)* | CFG recovery, seeds, jump tables, no-return, xrefs, fact store v1, SQLite cache | function-boundary recall ≥ 95% on stripped `-O2` gcc/clang corpus; every fact has evidence |
+| **M2: IR** *(done)* | LIR lifters (both arches) + differential CPU testing, MIR, SSA, const-prop, stack tracking, ABI lowering, explain log | lifter differential tests pass on all supported instructions; IL views exposed via `fg-service` and `fulg-gui` |
+| **M3: Native GUI** *(done, v0.3.0)* | Standalone Rust + QML workbench (`fulg-gui`): linear disasm, LIR/MIR/SSA inspector, synced hex, xrefs, facts & evidence, stack frame, GPU CFG graph (3-mode >1,000 blocks), Binary Overview & Checksec, Strings/Symbols, 24 built-in + VS Code themes, live edits/undo/SQLite+JSONL persistence, keybind presets, opt-in zero-PII diagnostics | `qmllint`, unit tests, and clean-environment offscreen `--smoke-test` pass across Linux, macOS, and Windows desktop bundles |
+| **M4: Decompile** | type inference, struct recovery, idioms, structuring, token AST, confidence system v1, pseudocode view in `fulg-gui` (remaining decompiler work originally grouped under M3) | recompile-and-compare passes on ≥ 80% of `-O0` corpus functions, ≥ 60% at `-O2`; calibration ECE tracked |
+| **M5: Dynamic** | LIR emulator, Linux syscall layer, GDB RSP client (incl. `rr`), traces + index, time-travel UI, observed facts | "who last wrote" queries answered < 100 ms on a 10 M-step trace |
+| **M6: Learn** | Question Mode + starter catalog, Shapes, Explain mode, stack-frame diagram, Explain-why, practice mode, profiles | a beginner answers the starter catalog questions faster with Question Mode than without (usability study) |
+| **M7: Advanced** | symbolic queries, type propagation review, diffing, git collaboration, plugin system, language frontends, deobfuscation passes, AI assistance | journeys B–D (§2) completed end-to-end on test binaries |
 
 **Building order suggestion** for a solo learner: M0 is buildable *right now* alongside
 Stage 1–2 of an RE curriculum (it is mostly ELF parsing, which you've already studied by hand);
