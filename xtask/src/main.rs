@@ -19,6 +19,7 @@ use std::process::{Command, ExitCode};
 /// Layer of every Fulgurite crate, lowest first (design document section 22.8).
 const LAYERS: &[(&str, u32)] = &[
     ("fg-core", 0),
+    ("fg-theme", 0),
     ("fg-loader", 1),
     ("fg-ir", 1),
     ("fg-facts", 1),
