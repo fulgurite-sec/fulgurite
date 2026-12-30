@@ -509,9 +509,9 @@ pub fn layout_function(
         }
     }
 
-    // Normalize X so minimum node X >= left_margin.
+    // Normalize X so the leftmost node always sits at `left_margin`.
     let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
-    if min_x.is_finite() && min_x < left_margin {
+    if min_x.is_finite() {
         let shift = left_margin - min_x;
         for x in &mut xs {
             *x += shift;
@@ -897,7 +897,17 @@ fn refine_row_x(
     if row.is_empty() {
         return;
     }
-    let mut targets: Vec<f32> = row
+
+    #[derive(Clone, Copy)]
+    struct Cluster {
+        start_idx: usize,
+        count: usize,
+        total_w: f32,
+        sum_offset_diff: f32,
+        left: f32,
+    }
+
+    let targets: Vec<f32> = row
         .iter()
         .map(|&u| {
             let nb = &neighbors[u];
@@ -912,16 +922,45 @@ fn refine_row_x(
         })
         .collect();
 
-    // Enforce monotonic left-to-right non-overlap.
-    targets[0] = targets[0].max(left_margin);
-    for i in 1..row.len() {
-        let min_x = targets[i - 1] + widths[row[i - 1]] + gap;
-        if targets[i] < min_x {
-            targets[i] = min_x;
+    // O(k) 1D contiguous-cluster least-squares centering: merges overlapping
+    // siblings around their mean desired offset so fan-out spreads symmetrically
+    // left and right instead of ratcheting rightward.
+    let mut stack: Vec<Cluster> = Vec::with_capacity(row.len());
+    for (i, &target) in targets.iter().enumerate() {
+        let mut cur = Cluster {
+            start_idx: i,
+            count: 1,
+            total_w: widths[row[i]],
+            sum_offset_diff: target,
+            left: target,
+        };
+        while let Some(prev) = stack.last_mut() {
+            if prev.left + prev.total_w + gap > cur.left {
+                let shift_offset = prev.total_w + gap;
+                prev.sum_offset_diff += cur.sum_offset_diff - shift_offset * (cur.count as f32);
+                prev.total_w += gap + cur.total_w;
+                prev.count += cur.count;
+                prev.left = prev.sum_offset_diff / (prev.count as f32);
+                cur = stack.pop().expect("non-empty stack");
+            } else {
+                break;
+            }
         }
+        stack.push(cur);
     }
-    for (&u, x) in row.iter().zip(targets) {
-        xs[u] = x;
+
+    // Clamp cluster positions monotonically from left_margin to preserve non-overlap.
+    let mut min_left = left_margin;
+    for cluster in &mut stack {
+        if cluster.left < min_left {
+            cluster.left = min_left;
+        }
+        let mut cursor = cluster.left;
+        for &u in &row[cluster.start_idx..cluster.start_idx + cluster.count] {
+            xs[u] = cursor;
+            cursor += widths[u] + gap;
+        }
+        min_left = cluster.left + cluster.total_w + gap;
     }
 }
 
@@ -1128,5 +1167,73 @@ mod tests {
         assert_eq!(layout.indirect_stubs.len(), 1);
         assert!(layout.indirect_stubs[0].resolved);
         assert_eq!(layout.indirect_stubs[0].target_count, 3);
+    }
+
+    #[test]
+    fn wide_fanout_stays_centered_without_rightward_drift() {
+        let mut func = cfg::Function::default();
+        let fanout = 24u64;
+        let entry_succs: Vec<(u64, EdgeKind)> = (0..fanout)
+            .map(|i| (0x2000 + i * 0x10, EdgeKind::Indirect))
+            .collect();
+        let (entry_va, entry_blk) = mk_block(0x1000, 0x1010, entry_succs);
+        func.blocks.insert(entry_va, entry_blk);
+
+        for i in 0..fanout {
+            let child_va = 0x2000 + i * 0x10;
+            let grand_va = 0x3000 + i * 0x10;
+            let (cv, cb) = mk_block(child_va, child_va + 0x10, vec![(grand_va, EdgeKind::Fall)]);
+            let (gv, gb) = mk_block(grand_va, grand_va + 0x10, vec![]);
+            func.blocks.insert(cv, cb);
+            func.blocks.insert(gv, gb);
+        }
+
+        let layout = layout_function(
+            Va(0x1000),
+            &func,
+            &BTreeMap::new(),
+            &|_, _| (260.0, 90.0),
+            LayoutMode::Full,
+            &GraphMetrics::default(),
+            &AtomicBool::new(false),
+        )
+        .expect("layout");
+
+        assert_no_node_overlaps(&layout);
+
+        let min_x = layout
+            .nodes
+            .iter()
+            .map(|n| n.x)
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            (min_x - 24.0).abs() < 0.5,
+            "leftmost node should sit at left_margin (24.0), got {min_x}"
+        );
+
+        let entry = layout.nodes.iter().find(|n| n.is_entry).expect("entry");
+        let entry_cx = entry.x + entry.width * 0.5;
+        let child_min = layout
+            .nodes
+            .iter()
+            .filter(|n| n.layer == 1)
+            .map(|n| n.x)
+            .fold(f32::INFINITY, f32::min);
+        let child_max = layout
+            .nodes
+            .iter()
+            .filter(|n| n.layer == 1)
+            .map(|n| n.x + n.width)
+            .fold(0.0f32, f32::max);
+        let children_mid = (child_min + child_max) * 0.5;
+        assert!(
+            (entry_cx - children_mid).abs() <= entry.width,
+            "entry center {entry_cx} drifted from children midpoint {children_mid}"
+        );
+        assert!(
+            layout.bounds_width < 24.0 * (260.0 + 40.0) + 200.0,
+            "bounds_width bloated to {}",
+            layout.bounds_width
+        );
     }
 }

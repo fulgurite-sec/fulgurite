@@ -17,7 +17,7 @@ Rectangle {
     color: theme.bgSurface
 
     function scrollToRow(rowIdx) {
-        if (followCursor && rowIdx >= 0 && rowIdx < hexList.count) {
+        if (followCursor && pane.visible && hexList.height > 0 && rowIdx >= 0 && rowIdx < hexList.count) {
             hexList.positionViewAtIndex(rowIdx, ListView.Center)
         }
     }

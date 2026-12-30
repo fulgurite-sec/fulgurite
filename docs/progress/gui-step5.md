@@ -7,7 +7,8 @@
 
 Step 5 delivers Fulgurite's native, GPU-rendered interactive Control Flow Graph view in pure Rust + QML (zero hand-written C++ files), synchronized with the Functions sidebar, Linear Disassembly / IR Workbench, and Facts & Evidence inspector:
 
-1. **Service Graph Cancellation & Exact MIR Sizing (`crates/fg-service/src/graph.rs`, `crates/fg-service/src/lib.rs`)**:
+1. **Sugiyama Horizontal Centering & Service Graph Cancellation (`crates/fg-analysis/src/graph_layout.rs`, `crates/fg-service/src/graph.rs`, `crates/fg-service/src/lib.rs`)**:
+   - Replaced the one-way rightward push in `refine_row_x` with O(k) 1D contiguous-cluster least-squares centering and unconditional left-margin normalization so wide fan-out CFGs remain centered and compact.
    - Added `flow: Option<Flow>` to `GraphBlockLine` for exact control-flow syntax highlighting and double-click target navigation.
    - Added cooperative `AtomicBool` cancellation checks inside both block-decoding loops so cancelling a huge function aborts immediately even during instruction decoding.
    - Added `Session::function_graph_with_block_sizes(...)` (preserving `Session::function_graph(...)` unchanged) so `MIR` graph mode measures each block card from its actual MIR lines and skips redundant assembly decoding.
@@ -35,10 +36,11 @@ Step 5 delivers Fulgurite's native, GPU-rendered interactive Control Flow Graph 
   - `cargo clippy --manifest-path gui/Cargo.toml --offline --locked --all-targets -- -D warnings` — pass (0 warnings)
   - `cargo test --manifest-path gui/Cargo.toml --offline --locked` — 14/14 passed (including batched Bezier SVG paths across all 5 edge kinds + stubs, degenerate tangent safety, minimap JSON encoding, StyledText formatting, MIR block grouping, and `Asm`/`MIR`/cancellation graph snapshot tests on `/bin/true`)
   - `/usr/lib/qt6/bin/qmllint -I /usr/lib/qt6/qml gui/qml/*.qml` — exit 0 across all 17 QML files
-  - `QT_QPA_PLATFORM=offscreen fulg-gui --smoke-test` and `--smoke-test /bin/true` — both exit 0 with zero QML errors
+  - `QT_QPA_PLATFORM=offscreen fulg-gui --smoke-test /bin/true` and `--smoke-test /usr/bin/aarch64-linux-gnu-addr2line` — both exit 0 with zero QML errors (verifying `BasicBlockCard` delegate instantiation)
 - **Root workspace checks:**
   - `cargo fmt --all -- --check` — pass
   - `cargo clippy --workspace --all-targets -- -D warnings` — pass (0 warnings)
+  - `cargo test -p fg-analysis --locked graph_layout` — 4/4 passed (including `wide_fanout_stays_centered_without_rightward_drift`)
   - `cargo test -p fg-service --locked` — pass (including `custom_block_sizes_and_skip_asm_decode` and `pre_cancelled_graph_aborts_immediately`)
   - `cargo run --package xtask --locked -- layers` — pass (`11 crates, every internal dependency points downward`)
   - `cargo +1.88 check --workspace --all-targets` — pass

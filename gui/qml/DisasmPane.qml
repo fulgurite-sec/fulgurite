@@ -22,7 +22,7 @@ Rectangle {
     color: theme.bgSurface
 
     function scrollToRow(rowIdx) {
-        if (rowIdx >= 0 && rowIdx < disasmList.count) {
+        if (pane.visible && disasmList.height > 0 && rowIdx >= 0 && rowIdx < disasmList.count) {
             disasmList.positionViewAtIndex(rowIdx, ListView.Contain)
         }
     }

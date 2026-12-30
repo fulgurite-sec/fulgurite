@@ -19,9 +19,22 @@ Rectangle {
     property real panX: 24.0
     property real panY: 24.0
     property string lastFittedEntry: ""
+    property bool pendingInitialFrame: false
+    readonly property int renderedBlockCount: blockRepeater.count
+
+    function firstCardWidth() {
+        var it = blockRepeater.itemAt(0)
+        return it ? it.width : 0
+    }
 
     color: theme.bgCanvas
     clip: true
+
+    onVisibleChanged: {
+        if (visible && pendingInitialFrame) {
+            initialFrame()
+        }
+    }
 
     function fitToView() {
         if (graphModel.boundsWidth <= 0 || graphModel.boundsHeight <= 0) {
@@ -34,15 +47,46 @@ Rectangle {
         var vh = Math.max(120, canvasViewport.height - 48)
         var sx = vw / graphModel.boundsWidth
         var sy = vh / graphModel.boundsHeight
-        var targetZoom = Math.max(0.20, Math.min(1.05, Math.min(sx, sy)))
+        var targetZoom = Math.max(0.03, Math.min(1.05, Math.min(sx, sy)))
         view.zoom = targetZoom
         view.panX = (canvasViewport.width - graphModel.boundsWidth * targetZoom) * 0.5
-        view.panY = Math.max(20, (canvasViewport.height - graphModel.boundsHeight * targetZoom) * 0.5)
+        view.panY = (canvasViewport.height - graphModel.boundsHeight * targetZoom) * 0.5
+    }
+
+    function focusSelectedBlock(preferredZoom) {
+        var bx = graphModel.selectedBlockX()
+        var by = graphModel.selectedBlockY()
+        var bw = graphModel.selectedBlockWidth()
+        var z = Math.max(0.03, Math.min(2.5, preferredZoom))
+        view.zoom = z
+        view.panX = canvasViewport.width * 0.5 - (bx + bw * 0.5) * z
+        view.panY = canvasViewport.height * 0.22 - by * z
+    }
+
+    function initialFrame() {
+        if (graphModel.boundsWidth <= 0 || graphModel.boundsHeight <= 0) {
+            view.pendingInitialFrame = false
+            view.fitToView()
+            return
+        }
+        if (!view.visible || canvasViewport.width < 40 || canvasViewport.height < 40) {
+            view.pendingInitialFrame = true
+            return
+        }
+        view.pendingInitialFrame = false
+        var vw = Math.max(120, canvasViewport.width - 48)
+        var vh = Math.max(120, canvasViewport.height - 48)
+        var fitZoom = Math.min(vw / graphModel.boundsWidth, vh / graphModel.boundsHeight)
+        if (fitZoom >= 0.45) {
+            view.fitToView()
+        } else {
+            view.focusSelectedBlock(0.85)
+        }
     }
 
     function zoomBy(factor, anchorX, anchorY) {
         var oldZoom = view.zoom
-        var nextZoom = Math.max(0.15, Math.min(2.5, oldZoom * factor))
+        var nextZoom = Math.max(0.03, Math.min(2.5, oldZoom * factor))
         if (Math.abs(nextZoom - oldZoom) < 0.0001) return
         var wx = (anchorX - view.panX) / oldZoom
         var wy = (anchorY - view.panY) / oldZoom
@@ -71,7 +115,7 @@ Rectangle {
         function onGraphReloaded() {
             if (view.lastFittedEntry !== view.graphModel.functionEntryHex || view.graphModel.rowTotal > 0) {
                 view.lastFittedEntry = view.graphModel.functionEntryHex
-                view.fitToView()
+                view.initialFrame()
             }
         }
     }
@@ -463,6 +507,13 @@ Rectangle {
             Layout.fillHeight: true
             clip: true
 
+            onWidthChanged: {
+                if (view.pendingInitialFrame) view.initialFrame()
+            }
+            onHeightChanged: {
+                if (view.pendingInitialFrame) view.initialFrame()
+            }
+
             // Subtle dotted background grid matching approved mockup
             Canvas {
                 id: gridCanvas
@@ -621,12 +672,10 @@ Rectangle {
 
                 // Basic Block Cards
                 Repeater {
+                    id: blockRepeater
                     model: view.graphModel
                     delegate: BasicBlockCard {
-                        required property int index
-
                         theme: view.theme
-                        blockIndex: index
                         isSelected: view.graphModel.selectedBlockIndex === index
                         selectedLineIndex: view.graphModel.selectedBlockIndex === index
                                            ? view.graphModel.selectedLineIndex

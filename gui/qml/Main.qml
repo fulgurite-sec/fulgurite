@@ -97,6 +97,15 @@ ApplicationWindow {
             graphNodeModel.setCursorVa(vaHex)
         }
         onSmokeTestFinished: {
+            if (graphNodeModel.rowTotal > 0) {
+                if (cfgGraphView.renderedBlockCount !== graphNodeModel.rowTotal || cfgGraphView.firstCardWidth() <= 0) {
+                    console.error("Smoke test failed: CFG BasicBlockCard delegates did not instantiate (expected "
+                                  + graphNodeModel.rowTotal + ", rendered " + cfgGraphView.renderedBlockCount
+                                  + ", firstCardWidth=" + cfgGraphView.firstCardWidth() + ")")
+                    Qt.exit(1)
+                    return
+                }
+            }
             Qt.quit()
         }
     }

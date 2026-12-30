@@ -9,7 +9,7 @@ Rectangle {
     id: card
 
     required property ThemeBridge theme
-    required property int blockIndex
+    required property int index
     required property string label
     required property string startHex
     required property real blockX
@@ -214,7 +214,7 @@ Rectangle {
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: card.lineClicked(card.blockIndex, 0)
+            onClicked: card.lineClicked(card.index, 0)
         }
     }
 
@@ -262,13 +262,13 @@ Rectangle {
                 var idx = card.lineCount > 0
                           ? Math.max(0, Math.min(card.lineCount - 1, Math.floor((mouse.y - card.padY) / card.lineH)))
                           : 0
-                card.lineClicked(card.blockIndex, idx)
+                card.lineClicked(card.index, idx)
             }
             onDoubleClicked: function(mouse) {
                 var idx = card.lineCount > 0
                           ? Math.max(0, Math.min(card.lineCount - 1, Math.floor((mouse.y - card.padY) / card.lineH)))
                           : 0
-                card.lineDoubleClicked(card.blockIndex, idx)
+                card.lineDoubleClicked(card.index, idx)
             }
         }
     }

@@ -15,7 +15,7 @@ Rectangle {
     color: theme.bgSurface
 
     function scrollToRow(rowIdx) {
-        if (rowIdx >= 0 && rowIdx < irList.count) {
+        if (pane.visible && irList.height > 0 && rowIdx >= 0 && rowIdx < irList.count) {
             irList.positionViewAtIndex(rowIdx, ListView.Contain)
         }
     }
