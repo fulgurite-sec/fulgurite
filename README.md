@@ -66,19 +66,31 @@ See [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Install
 
-Download the desktop archive for your system from the
+Download the desktop package or archive for your system from the
 [releases page](https://github.com/fulgurite-sec/fulgurite/releases):
 
-| System | Archive |
+| System | Package / Archive |
 |---|---|
-| Linux x86-64 | `fulgurite-0.3.0-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux AArch64 | `fulgurite-0.3.0-aarch64-unknown-linux-gnu.tar.gz` |
+| Debian / Ubuntu x86-64 | `fulgurite_0.3.0_amd64.deb` |
+| Debian / Ubuntu AArch64 | `fulgurite_0.3.0_arm64.deb` |
+| Fedora / RHEL / openSUSE x86-64 (`dnf`) | `fulgurite-0.3.0-1.x86_64.rpm` |
+| Fedora / RHEL / openSUSE AArch64 (`dnf`) | `fulgurite-0.3.0-1.aarch64.rpm` |
+| Linux x86-64 (portable) | `fulgurite-0.3.0-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux AArch64 (portable) | `fulgurite-0.3.0-aarch64-unknown-linux-gnu.tar.gz` |
 | macOS, Apple silicon | `fulgurite-0.3.0-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel | `fulgurite-0.3.0-x86_64-apple-darwin.tar.gz` |
 | Windows x86-64 | `fulgurite-0.3.0-x86_64-pc-windows-msvc.zip` |
 
-Each archive holds **`fulgurite`** (`Fulgurite.app` on macOS, `fulgurite.exe` on Windows)
-with a bundled Qt 6.8 runtime, `LICENSE`, `NOTICE`, and this `README`.
+On Debian/Ubuntu or Fedora/RHEL, install directly with your package manager (installs
+`/opt/fulgurite`, `/usr/bin/fulgurite`, app icon, and desktop entry):
+
+```sh
+sudo apt install ./fulgurite_0.3.0_amd64.deb   # Debian / Ubuntu
+sudo dnf install ./fulgurite-0.3.0-1.x86_64.rpm # Fedora / RHEL
+```
+
+Each package or archive holds **`fulgurite`** (`Fulgurite.app` on macOS, `fulgurite.exe`
+on Windows) with a bundled Qt 6.8 runtime, `LICENSE`, `NOTICE`, and this `README`.
 
 **CLI & headless automation:** starting with `v0.3.0`, the CLI and headless automation
 track (`fulgurite-cli`) moves completely to a subscription-licensed edition. Public
