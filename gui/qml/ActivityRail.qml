@@ -10,8 +10,12 @@ Rectangle {
     id: rail
     required property ThemeBridge theme
     required property bool functionsVisible
+    required property bool bottomVisible
+    required property bool inspectorVisible
 
     signal toggleFunctions()
+    signal toggleBottom()
+    signal toggleInspector()
     signal openPalette()
     signal openThemes()
     signal openDiagnostics()
@@ -41,6 +45,56 @@ Rectangle {
             contentItem: Text {
                 text: parent.text
                 color: rail.functionsVisible ? theme.textPrimary : theme.textSecondary
+                font.family: Theme.fontMono
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
+        Button {
+            Layout.alignment: Qt.AlignHCenter
+            implicitWidth: 32
+            implicitHeight: 32
+            text: "0x"
+            ToolTip.visible: hovered
+            ToolTip.text: "Toggle Hex & Xrefs Panel"
+            onClicked: rail.toggleBottom()
+            background: Rectangle {
+                color: rail.bottomVisible ? theme.bgSelection : (parent.hovered ? theme.bgHover : "transparent")
+                border.color: rail.bottomVisible ? theme.accent : "transparent"
+                border.width: 1
+                radius: Theme.radiusSm
+            }
+            contentItem: Text {
+                text: parent.text
+                color: rail.bottomVisible ? theme.textPrimary : theme.textSecondary
+                font.family: Theme.fontMono
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
+        Button {
+            Layout.alignment: Qt.AlignHCenter
+            implicitWidth: 32
+            implicitHeight: 32
+            text: "Fc"
+            ToolTip.visible: hovered
+            ToolTip.text: "Toggle Facts & Evidence Inspector"
+            onClicked: rail.toggleInspector()
+            background: Rectangle {
+                color: rail.inspectorVisible ? theme.bgSelection : (parent.hovered ? theme.bgHover : "transparent")
+                border.color: rail.inspectorVisible ? theme.accent : "transparent"
+                border.width: 1
+                radius: Theme.radiusSm
+            }
+            contentItem: Text {
+                text: parent.text
+                color: rail.inspectorVisible ? theme.textPrimary : theme.textSecondary
                 font.family: Theme.fontMono
                 font.pixelSize: 11
                 font.weight: Font.DemiBold

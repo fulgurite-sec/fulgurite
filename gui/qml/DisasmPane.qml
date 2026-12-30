@@ -15,6 +15,9 @@ Rectangle {
 
     signal toggleBytes()
     signal openGoto()
+    signal focusXrefs()
+    signal requestRename(string vaHex)
+    signal requestComment(string vaHex)
 
     color: theme.bgSurface
 
@@ -64,6 +67,31 @@ Rectangle {
                     font.family: Theme.fontMono
                     font.pixelSize: 10
                     color: theme.textMuted
+                }
+
+                Rectangle {
+                    visible: controller.xrefInCount > 0
+                    height: 20
+                    implicitWidth: xrLbl.implicitWidth + 12
+                    radius: 3
+                    color: xrMa.containsMouse ? theme.bgHover : theme.bgSelection
+                    border.color: theme.accent
+                    border.width: 1
+                    Text {
+                        id: xrLbl
+                        anchors.centerIn: parent
+                        text: controller.xrefInCount + " xrefs"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        color: theme.accent
+                    }
+                    MouseArea {
+                        id: xrMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: pane.focusXrefs()
+                    }
                 }
 
                 Rectangle {
@@ -210,16 +238,32 @@ Rectangle {
                     id: rowMa
                     anchors.fill: parent
                     hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: rowItem.rowKind === "insn" ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: {
+                    onClicked: function(mouse) {
                         if (rowItem.vaHex.length > 0) {
                             controller.syncCursor(rowItem.vaHex)
+                        }
+                        if (mouse.button === Qt.RightButton && rowItem.vaHex.length > 0) {
+                            rowMenu.popup()
                         }
                     }
                     onDoubleClicked: {
                         if (rowItem.hasTarget && rowItem.targetVaHex.length > 0) {
                             controller.navigateVa(rowItem.targetVaHex)
                         }
+                    }
+                }
+
+                Menu {
+                    id: rowMenu
+                    MenuItem {
+                        text: "Rename Symbol (N)"
+                        onTriggered: pane.requestRename(rowItem.vaHex)
+                    }
+                    MenuItem {
+                        text: "Edit Comment (;)"
+                        onTriggered: pane.requestComment(rowItem.vaHex)
                     }
                 }
             }

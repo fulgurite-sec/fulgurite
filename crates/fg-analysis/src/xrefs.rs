@@ -185,6 +185,19 @@ impl Xrefs {
             .take_while(move |r| r.from == va)
     }
 
+    /// The references made by instructions or data words from `start` up to
+    /// (not including) `end`.
+    pub fn from_range(&self, start: Va, end: Va) -> impl Iterator<Item = &Xref> {
+        let lo = self
+            .by_from
+            .partition_point(|&i| self.refs[i as usize].from < start);
+        let hi = self
+            .by_from
+            .partition_point(|&i| self.refs[i as usize].from < end)
+            .max(lo);
+        self.by_from[lo..hi].iter().map(|&i| &self.refs[i as usize])
+    }
+
     /// Number of references.
     pub fn len(&self) -> usize {
         self.refs.len()
@@ -634,4 +647,47 @@ fn entry_words(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_range_returns_sorted_outgoing_slice() {
+        let xrefs = Xrefs::new(vec![
+            Xref {
+                from: Va(0x1000),
+                to: Va(0x2000),
+                kind: XrefKind::Call,
+                via: Via::Operand,
+                function: Some(Va(0x1000)),
+                certain: true,
+            },
+            Xref {
+                from: Va(0x1008),
+                to: Va(0x3000),
+                kind: XrefKind::Read,
+                via: Via::Operand,
+                function: Some(Va(0x1000)),
+                certain: true,
+            },
+            Xref {
+                from: Va(0x1020),
+                to: Va(0x4000),
+                kind: XrefKind::Call,
+                via: Via::Operand,
+                function: Some(Va(0x1020)),
+                certain: true,
+            },
+        ]);
+
+        let in_fn: Vec<Va> = xrefs
+            .from_range(Va(0x1000), Va(0x1010))
+            .map(|r| r.to)
+            .collect();
+        assert_eq!(in_fn, vec![Va(0x2000), Va(0x3000)]);
+        assert_eq!(xrefs.from_range(Va(0x1010), Va(0x1000)).count(), 0);
+        assert_eq!(xrefs.from_range(Va(0x5000), Va(0x6000)).count(), 0);
+    }
 }

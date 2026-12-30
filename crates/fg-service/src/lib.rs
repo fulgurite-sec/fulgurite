@@ -179,6 +179,19 @@ impl Session {
         xrefs::list(self, target)
     }
 
+    /// Outgoing references made by the instruction or data word at `va`.
+    pub fn xrefs_from(&self, va: Va) -> Result<Vec<xrefs::XrefLine>, xrefs::XrefsError> {
+        xrefs::list_from(self, va)
+    }
+
+    /// Outgoing references made by every basic block of the recovered function at `entry`.
+    pub fn xrefs_from_function(
+        &self,
+        entry: Va,
+    ) -> Result<Vec<xrefs::XrefLine>, xrefs::XrefsError> {
+        xrefs::list_from_function(self, entry)
+    }
+
     /// A disassembly listing of `target`.
     pub fn disassemble(
         &self,
