@@ -34,6 +34,7 @@ ApplicationWindow {
         && !diagnosticsPrompt.visible
         && !gotoPopup.visible
         && !editDialogs.anyOpen
+        && !fileBrowserDialog.visible
 
     ThemeBridge {
         id: themeBridge
@@ -161,6 +162,7 @@ ApplicationWindow {
     ThemeListModel { id: themeModel }
     StoreSearchModel { id: storeModel }
     CommandListModel { id: commandModel }
+    FileBrowserModel { id: fileBrowserModel }
 
     // Hidden TextEdit used strictly to copy text to system clipboard cleanly
     TextEdit {
@@ -177,10 +179,11 @@ ApplicationWindow {
     }
 
     function openBinaryPicker() {
-        if (app.lastOpenFolderUrl.length > 0) {
-            openBinaryDialog.currentFolder = app.lastOpenFolderUrl
-        }
-        openBinaryDialog.open()
+        fileBrowserDialog.openForBinary(app.lastOpenFolderUrl)
+    }
+
+    function openThemePicker() {
+        fileBrowserDialog.openForTheme(app.lastOpenFolderUrl)
     }
 
     function parsedRecentFiles() {
@@ -368,7 +371,7 @@ ApplicationWindow {
             setActiveView("overview")
             overviewTab.subTab = "symbols"
         } else if (actionId === "import_theme") {
-            importThemeDialog.open()
+            root.openThemePicker()
         } else if (actionId === "open_diagnostics") {
             app.reopenDiagnosticsPrompt()
         } else if (actionId === "set_syntax") {
@@ -1346,7 +1349,31 @@ ApplicationWindow {
         theme: themeBridge
         installedModel: themeModel
         storeModel: storeModel
-        onRequestImportFile: importThemeDialog.open()
+        onRequestImportFile: root.openThemePicker()
+    }
+
+    FileBrowserDialog {
+        id: fileBrowserDialog
+        theme: themeBridge
+        controller: app
+        fileModel: fileBrowserModel
+        onFileChosen: function(path, mode) {
+            if (mode === "theme") {
+                themeBridge.importLocalFile(path)
+            } else {
+                app.openBinary(path)
+            }
+        }
+        onUseSystemPicker: function(mode) {
+            if (mode === "theme") {
+                importThemeDialog.open()
+            } else {
+                if (app.lastOpenFolderUrl.length > 0) {
+                    openBinaryDialog.currentFolder = app.lastOpenFolderUrl
+                }
+                openBinaryDialog.open()
+            }
+        }
     }
 
     SettingsDialog {

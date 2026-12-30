@@ -498,6 +498,7 @@ pub struct AppControllerRust {
     worker: Option<AnalysisWorker>,
     graph_worker: Option<GraphWorker>,
     net: Option<NetWorker>,
+    current_binary_sha256: String,
     selected_function_va: u64,
     cursor_va: u64,
     graph_neighborhood_center: u64,
@@ -604,17 +605,13 @@ impl Default for AppControllerRust {
             graph_hops: 2,
             graph_status_banner: QString::from(""),
 
-            show_diagnostics_prompt: !smoke_test && !cfg.diagnostics_prompt_suppressed,
-            diagnostics_opt_in: cfg.diagnostics_opt_in,
+            show_diagnostics_prompt: false,
+            diagnostics_opt_in: false,
             diagnostics_suppressed: cfg.diagnostics_prompt_suppressed,
             diagnostics_endpoint_label: QString::from(endpoint_label.as_str()),
             diagnostics_endpoint_value: QString::from(endpoint_value.as_str()),
             diagnostics_preview_json: QString::from(preview.as_str()),
-            diagnostics_status: QString::from(if cfg.diagnostics_opt_in {
-                "Opted in (zero-PII calibration stats)"
-            } else {
-                "Off"
-            }),
+            diagnostics_status: QString::from("Off"),
 
             ov_format: QString::from(""),
             ov_arch: QString::from(""),
@@ -661,6 +658,7 @@ impl Default for AppControllerRust {
             worker: None,
             graph_worker: None,
             net: None,
+            current_binary_sha256: String::new(),
             selected_function_va: 0,
             cursor_va: 0,
             graph_neighborhood_center: 0,
@@ -1082,6 +1080,30 @@ impl qobject::AppController {
                 self.as_mut().set_has_binary(true);
                 self.as_mut().set_is_analyzing(true);
                 self.as_mut().set_error_banner(QString::from(""));
+                self.as_mut().rust_mut().current_binary_sha256 = summary.sha256_hex.clone();
+                let (proj_opt_in, suppressed) = hub()
+                    .config
+                    .lock()
+                    .map(|cfg| {
+                        (
+                            cfg.is_project_diagnostics_opted_in(&summary.sha256_hex),
+                            cfg.diagnostics_prompt_suppressed,
+                        )
+                    })
+                    .unwrap_or((false, false));
+                self.as_mut().set_diagnostics_opt_in(proj_opt_in);
+                self.as_mut().set_diagnostics_suppressed(suppressed);
+                if proj_opt_in {
+                    self.as_mut().set_show_diagnostics_prompt(false);
+                    self.as_mut().set_diagnostics_status(QString::from(
+                        "Opted in for this project (zero-PII stats)",
+                    ));
+                } else {
+                    self.as_mut()
+                        .set_diagnostics_status(QString::from("Off (this project)"));
+                    let show_prompt = !self.rust().smoke_test && !suppressed;
+                    self.as_mut().set_show_diagnostics_prompt(show_prompt);
+                }
                 if !self.rust().smoke_test {
                     let mut recent_json = String::new();
                     let mut folder_url = String::new();
@@ -1988,27 +2010,32 @@ impl qobject::AppController {
     }
 
     pub fn accept_diagnostics(mut self: Pin<&mut Self>) {
+        let sha = self.rust().current_binary_sha256.clone();
         self.as_mut().set_diagnostics_opt_in(true);
         self.as_mut().set_show_diagnostics_prompt(false);
         if !self.rust().smoke_test
             && let Ok(mut cfg) = hub().config.lock()
         {
-            cfg.diagnostics_opt_in = true;
+            if !sha.is_empty() {
+                cfg.set_project_diagnostics_opt_in(&sha, true);
+            }
             let _ = cfg.save(&GuiConfig::default_path());
         }
         let preview = self.diagnostics_preview_json().to_string();
         self.as_mut()
-            .set_diagnostics_status(QString::from("Opted in (zero-PII calibration stats)"));
-        if *self.has_binary() {
+            .set_diagnostics_status(QString::from("Opted in for this project (zero-PII stats)"));
+        if *self.has_binary() && !*self.is_analyzing() {
             self.as_mut().maybe_send_diagnostics(&preview);
         }
     }
 
     pub fn dismiss_diagnostics_for_now(mut self: Pin<&mut Self>) {
+        self.as_mut().set_diagnostics_opt_in(false);
         self.as_mut().set_show_diagnostics_prompt(false);
     }
 
     pub fn suppress_diagnostics_prompt(mut self: Pin<&mut Self>) {
+        let sha = self.rust().current_binary_sha256.clone();
         self.as_mut().set_diagnostics_opt_in(false);
         self.as_mut().set_diagnostics_suppressed(true);
         self.as_mut().set_show_diagnostics_prompt(false);
@@ -2016,7 +2043,9 @@ impl qobject::AppController {
         if !self.rust().smoke_test
             && let Ok(mut cfg) = hub().config.lock()
         {
-            cfg.diagnostics_opt_in = false;
+            if !sha.is_empty() {
+                cfg.set_project_diagnostics_opt_in(&sha, false);
+            }
             cfg.diagnostics_prompt_suppressed = true;
             let _ = cfg.save(&GuiConfig::default_path());
         }
@@ -2125,12 +2154,16 @@ impl qobject::AppController {
             Some(ep_trimmed.to_string())
         };
 
+        let sha = self.rust().current_binary_sha256.clone();
         let mut eff_label = "Local preview only (no collector endpoint configured)".to_string();
         if let Ok(mut cfg) = hub().config.lock() {
             cfg.syntax_mode = syn.to_string();
             cfg.default_ir_tier = tier.to_string();
             cfg.default_string_min_len = min_len;
             cfg.diagnostics_opt_in = diag_opt_in;
+            if !sha.is_empty() {
+                cfg.set_project_diagnostics_opt_in(&sha, diag_opt_in);
+            }
             cfg.diagnostics_prompt_suppressed = diag_suppressed;
             cfg.diagnostics_endpoint = endpoint_opt.clone();
             eff_label = cfg

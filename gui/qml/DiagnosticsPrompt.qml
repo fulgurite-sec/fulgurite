@@ -48,11 +48,14 @@ Popup {
             }
 
             Text {
-                text: "Help Calibrate Fulgurite's Confidence System?"
+                text: controller.hasBinary
+                      ? ("Share Anonymous Stats for " + controller.binaryName + "?")
+                      : "Help Calibrate Fulgurite's Confidence System?"
                 font.family: Theme.fontUi
                 font.pixelSize: 14
                 font.weight: Font.DemiBold
                 color: theme.textPrimary
+                elide: Text.ElideRight
                 Layout.fillWidth: true
             }
         }
@@ -60,7 +63,7 @@ Popup {
         Text {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: "Fulgurite can optionally send anonymous, aggregate confidence-calibration histograms (bucket counts, pass provenance counts, format/arch enums, and quantized size/latency buckets)."
+            text: "Fulgurite can optionally send anonymous, aggregate confidence-calibration histograms for this project. Your Yes choice is remembered for this project only — other projects will ask separately unless you click Don't Ask Again."
             font.family: Theme.fontUi
             font.pixelSize: 12
             color: theme.textSecondary
