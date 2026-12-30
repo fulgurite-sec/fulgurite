@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 MD Naved Raja Khan
 // SPDX-License-Identifier: Apache-2.0
 
-//! GUI configuration persistence and strict zero-PII confidence diagnostics.
+//! GUI configuration persistence and strict zero-user-PII confidence diagnostics.
 //!
-//! Diagnostic payloads contain only fixed enum tags and quantized/aggregate
-//! numeric calibration counts. They never include hostnames, usernames, OS
-//! details, machine IDs, locale/timezone, file paths, file hashes, symbol
-//! names, strings, virtual addresses, or raw binary bytes.
+//! Diagnostic payloads contain only the binary's SHA-256 (for cross-user
+//! deduplication), fixed enum tags, quantized/aggregate numeric calibration
+//! counts, and aggregate human Reject/Rename counts by pass and confidence
+//! bucket. They never include hostnames, usernames, OS/hardware/resource
+//! details, machine IDs, locale/timezone, usage time, IP/location, file paths,
+//! symbol names, strings, virtual addresses, or raw binary bytes.
 
 use fg_service::core::ArchId;
+use fg_service::edits::HumanEditSummary;
 use fg_service::facts::Bucket;
 use fg_service::functions::FunctionInfo;
 use fg_service::loader::Format;
@@ -16,6 +19,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+/// Default HTTPS collector endpoint used when a project opts in to anonymous diagnostics.
+pub const DEFAULT_DIAGNOSTICS_ENDPOINT: &str = "https://stats.navedkhan.dev/report";
 
 /// Persistent user preferences for `fulgurite`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,21 +160,33 @@ impl GuiConfig {
         Ok(())
     }
 
-    /// Effective HTTPS diagnostics endpoint (prefers valid `FULGURITE_DIAGNOSTICS_ENDPOINT`
-    /// env override, otherwise configured endpoint).
+    /// Effective HTTPS diagnostics endpoint (prefers `FULGURITE_DIAGNOSTICS_ENDPOINT`
+    /// env override, then configured endpoint, then [`DEFAULT_DIAGNOSTICS_ENDPOINT`]).
+    /// Setting `FULGURITE_DIAGNOSTICS_ENDPOINT=off` (or `none`) disables network sends.
     #[must_use]
     pub fn effective_endpoint(&self) -> Option<String> {
-        if let Ok(env_url) = std::env::var("FULGURITE_DIAGNOSTICS_ENDPOINT") {
+        self.effective_endpoint_with_env(std::env::var("FULGURITE_DIAGNOSTICS_ENDPOINT").ok())
+    }
+
+    fn effective_endpoint_with_env(&self, env_url: Option<String>) -> Option<String> {
+        if let Some(env_url) = env_url {
             let trimmed = env_url.trim();
+            if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") {
+                return None;
+            }
             if trimmed.starts_with("https://") {
                 return Some(trimmed.to_string());
             }
         }
-        self.diagnostics_endpoint
+        if let Some(url) = self
+            .diagnostics_endpoint
             .as_deref()
             .map(str::trim)
             .filter(|u| u.starts_with("https://"))
-            .map(ToString::to_string)
+        {
+            return Some(url.to_string());
+        }
+        Some(DEFAULT_DIAGNOSTICS_ENDPOINT.to_string())
     }
 
     /// Records a successfully opened binary path in `recent_files` (deduplicated,
@@ -327,11 +345,56 @@ pub struct ProvenanceCounts {
     pub other: u32,
 }
 
-/// Strict zero-PII confidence calibration report.
+/// Aggregate human function rejection and rename counts by pass and bucket.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanEdits {
+    pub rejected_by_pass: ProvenanceCounts,
+    pub renamed_by_pass: ProvenanceCounts,
+    pub rejected_by_bucket: ConfidenceHistogram,
+    pub renamed_by_bucket: ConfidenceHistogram,
+}
+
+impl From<HumanEditSummary> for HumanEdits {
+    fn from(s: HumanEditSummary) -> Self {
+        Self {
+            rejected_by_pass: ProvenanceCounts {
+                seeds: s.rejected_by_pass.seeds,
+                cfg_calls: s.rejected_by_pass.cfg_calls,
+                cfg_unwind: s.rejected_by_pass.cfg_unwind,
+                cfg_prologue: s.rejected_by_pass.cfg_prologue,
+                cfg_jump_table: s.rejected_by_pass.cfg_jump_table,
+                other: s.rejected_by_pass.other,
+            },
+            renamed_by_pass: ProvenanceCounts {
+                seeds: s.renamed_by_pass.seeds,
+                cfg_calls: s.renamed_by_pass.cfg_calls,
+                cfg_unwind: s.renamed_by_pass.cfg_unwind,
+                cfg_prologue: s.renamed_by_pass.cfg_prologue,
+                cfg_jump_table: s.renamed_by_pass.cfg_jump_table,
+                other: s.renamed_by_pass.other,
+            },
+            rejected_by_bucket: ConfidenceHistogram {
+                certain: s.rejected_by_bucket.certain,
+                strong: s.rejected_by_bucket.strong,
+                weak: s.rejected_by_bucket.weak,
+                guess: s.rejected_by_bucket.guess,
+            },
+            renamed_by_bucket: ConfidenceHistogram {
+                certain: s.renamed_by_bucket.certain,
+                strong: s.renamed_by_bucket.strong,
+                weak: s.renamed_by_bucket.weak,
+                guess: s.renamed_by_bucket.guess,
+            },
+        }
+    }
+}
+
+/// Strict zero-user-PII confidence calibration report.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticReport {
     pub schema_version: u32,
     pub fulgurite_version: String,
+    pub binary_sha256: String,
     pub target_format: FormatTag,
     pub target_arch: ArchTag,
     pub is_stripped: bool,
@@ -341,6 +404,7 @@ pub struct DiagnosticReport {
     pub unresolved_indirect_jumps: u32,
     pub no_return_functions: u32,
     pub analysis_ms_bucket: LatencyBucket,
+    pub human_edits: HumanEdits,
 }
 
 impl DiagnosticReport {
@@ -350,6 +414,7 @@ impl DiagnosticReport {
         Self {
             schema_version: 1,
             fulgurite_version: env!("CARGO_PKG_VERSION").to_string(),
+            binary_sha256: "0".repeat(64),
             target_format: FormatTag::Unknown,
             target_arch: ArchTag::Unknown,
             is_stripped: false,
@@ -359,17 +424,20 @@ impl DiagnosticReport {
             unresolved_indirect_jumps: 0,
             no_return_functions: 0,
             analysis_ms_bucket: LatencyBucket::Lt50ms,
+            human_edits: HumanEdits::default(),
         }
     }
 
     /// Aggregates anonymous confidence calibration metrics from one analysis run.
     #[must_use]
     pub fn from_analysis(
+        binary_sha256: String,
         format: Format,
         arch: ArchId,
         is_stripped: bool,
         functions: &[FunctionInfo],
         elapsed_ms: u64,
+        human_edits: HumanEdits,
     ) -> Self {
         let mut hist = ConfidenceHistogram::default();
         let mut prov = ProvenanceCounts::default();
@@ -402,6 +470,7 @@ impl DiagnosticReport {
         Self {
             schema_version: 1,
             fulgurite_version: env!("CARGO_PKG_VERSION").to_string(),
+            binary_sha256,
             target_format: FormatTag::from(format),
             target_arch: ArchTag::from(arch),
             is_stripped,
@@ -411,6 +480,7 @@ impl DiagnosticReport {
             unresolved_indirect_jumps: unresolved,
             no_return_functions: noret,
             analysis_ms_bucket: LatencyBucket::from_millis(elapsed_ms),
+            human_edits,
         }
     }
 
@@ -535,11 +605,38 @@ mod tests {
             },
         ];
 
-        let report =
-            DiagnosticReport::from_analysis(Format::Elf, ArchId::X86_64, true, &funcs, 120);
+        let sha = "a".repeat(64);
+        let edits = HumanEdits {
+            rejected_by_pass: ProvenanceCounts {
+                cfg_prologue: 2,
+                ..Default::default()
+            },
+            renamed_by_pass: ProvenanceCounts {
+                cfg_calls: 1,
+                ..Default::default()
+            },
+            rejected_by_bucket: ConfidenceHistogram {
+                weak: 1,
+                guess: 1,
+                ..Default::default()
+            },
+            renamed_by_bucket: ConfidenceHistogram {
+                strong: 1,
+                ..Default::default()
+            },
+        };
+        let report = DiagnosticReport::from_analysis(
+            sha.clone(),
+            Format::Elf,
+            ArchId::X86_64,
+            true,
+            &funcs,
+            120,
+            edits,
+        );
         let json = report.to_pretty_json();
 
-        // Must never leak names, paths, addresses, hashes, hostnames, or usernames.
+        // Must never leak symbol names, paths, addresses, hostnames, usernames, or locale.
         for forbidden in [
             "secret_proprietary_name",
             "/home/user",
@@ -547,7 +644,6 @@ mod tests {
             "401100",
             "hostname",
             "username",
-            "sha256",
             "path",
             "locale",
             "timezone",
@@ -558,6 +654,7 @@ mod tests {
             );
         }
 
+        assert_eq!(report.binary_sha256, sha);
         assert_eq!(report.function_count_bucket, SizeBucket::B1_10);
         assert_eq!(report.confidence_histogram.certain, 1);
         assert_eq!(report.confidence_histogram.strong, 1);
@@ -566,5 +663,27 @@ mod tests {
         assert_eq!(report.unresolved_indirect_jumps, 1);
         assert_eq!(report.no_return_functions, 1);
         assert_eq!(report.analysis_ms_bucket, LatencyBucket::Ms50_250);
+        assert_eq!(report.human_edits, edits);
+    }
+
+    #[test]
+    fn effective_endpoint_uses_default_custom_and_env_override() {
+        let mut cfg = GuiConfig::default();
+        assert_eq!(
+            cfg.effective_endpoint_with_env(None).as_deref(),
+            Some(DEFAULT_DIAGNOSTICS_ENDPOINT)
+        );
+        cfg.diagnostics_endpoint = Some("https://custom.example/report".into());
+        assert_eq!(
+            cfg.effective_endpoint_with_env(None).as_deref(),
+            Some("https://custom.example/report")
+        );
+        assert_eq!(
+            cfg.effective_endpoint_with_env(Some("https://env.example/report".into()))
+                .as_deref(),
+            Some("https://env.example/report")
+        );
+        assert_eq!(cfg.effective_endpoint_with_env(Some("off".into())), None);
+        assert_eq!(cfg.effective_endpoint_with_env(Some("NONE".into())), None);
     }
 }

@@ -641,3 +641,169 @@ pub fn load_project(
         user_rejections,
     })
 }
+
+/// Aggregate per-pass counts of human edits (rejections or renames) on engine-discovered functions.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PassEditCounts {
+    /// Functions originally proposed by the `seeds` pass.
+    pub seeds: u32,
+    /// Functions originally proposed by the `cfg.calls` pass.
+    pub cfg_calls: u32,
+    /// Functions originally proposed by the `cfg.unwind` pass.
+    pub cfg_unwind: u32,
+    /// Functions originally proposed by the `cfg.prologue` pass.
+    pub cfg_prologue: u32,
+    /// Functions originally proposed by the `cfg.jump_table` pass.
+    pub cfg_jump_table: u32,
+    /// Functions originally proposed by any other pass.
+    pub other: u32,
+}
+
+impl PassEditCounts {
+    fn bump(&mut self, pass: &str) {
+        match pass {
+            "seeds" => self.seeds = self.seeds.saturating_add(1),
+            "cfg.calls" => self.cfg_calls = self.cfg_calls.saturating_add(1),
+            "cfg.unwind" => self.cfg_unwind = self.cfg_unwind.saturating_add(1),
+            "cfg.prologue" => self.cfg_prologue = self.cfg_prologue.saturating_add(1),
+            "cfg.jump_table" => self.cfg_jump_table = self.cfg_jump_table.saturating_add(1),
+            _ => self.other = self.other.saturating_add(1),
+        }
+    }
+}
+
+/// Aggregate per-confidence-bucket counts of human edits on engine-discovered functions.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct BucketEditCounts {
+    /// Functions originally in the `Certain` confidence bucket.
+    pub certain: u32,
+    /// Functions originally in the `Strong` confidence bucket.
+    pub strong: u32,
+    /// Functions originally in the `Weak` confidence bucket.
+    pub weak: u32,
+    /// Functions originally in the `Guess` confidence bucket.
+    pub guess: u32,
+}
+
+impl BucketEditCounts {
+    fn bump(&mut self, bucket: Bucket) {
+        match bucket {
+            Bucket::Certain => self.certain = self.certain.saturating_add(1),
+            Bucket::Strong => self.strong = self.strong.saturating_add(1),
+            Bucket::Weak => self.weak = self.weak.saturating_add(1),
+            Bucket::Guess => self.guess = self.guess.saturating_add(1),
+        }
+    }
+}
+
+/// Aggregate counts of human function rejections and renames grouped by the
+/// originating analysis pass and confidence bucket (zero symbol names or addresses).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct HumanEditSummary {
+    /// Rejected functions grouped by originating pass.
+    pub rejected_by_pass: PassEditCounts,
+    /// Renamed functions grouped by originating pass.
+    pub renamed_by_pass: PassEditCounts,
+    /// Rejected functions grouped by originating confidence bucket.
+    pub rejected_by_bucket: BucketEditCounts,
+    /// Renamed functions grouped by originating confidence bucket.
+    pub renamed_by_bucket: BucketEditCounts,
+}
+
+fn engine_is_function_origin(store: &FactStore, entry: Va) -> Option<(&str, Bucket)> {
+    store
+        .facts_in(&Slot::IsFunction { entry })
+        .filter(|f| {
+            f.provenance().pass != PASS_USER_REJECT
+                && f.provenance().pass != PASS_USER_NAME
+                && f.status() != Status::Rejected
+        })
+        .max_by(|a, b| a.confidence().value().total_cmp(&b.confidence().value()))
+        .map(|f| (f.provenance().pass.as_str(), f.confidence().bucket()))
+}
+
+/// Summarizes active human rejections and renames against the originating engine facts.
+#[must_use]
+pub fn human_edit_summary(session: &Session) -> HumanEditSummary {
+    let state = session.state_read();
+    let Some(store) = state
+        .analysis
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map(|arc| &arc.0)
+    else {
+        return HumanEditSummary::default();
+    };
+
+    let mut summary = HumanEditSummary::default();
+    for &entry in state.user_layer.rejected_functions.keys() {
+        if let Some((pass, bucket)) = engine_is_function_origin(store, entry) {
+            summary.rejected_by_pass.bump(pass);
+            summary.rejected_by_bucket.bump(bucket);
+        }
+    }
+    for &va in state.user_layer.names.keys() {
+        if state.user_layer.rejected_functions.contains_key(&va) {
+            continue;
+        }
+        if let Some((pass, bucket)) = engine_is_function_origin(store, va) {
+            summary.renamed_by_pass.bump(pass);
+            summary.renamed_by_bucket.bump(bucket);
+        }
+    }
+    summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sum_pass(p: PassEditCounts) -> u32 {
+        p.seeds + p.cfg_calls + p.cfg_unwind + p.cfg_prologue + p.cfg_jump_table + p.other
+    }
+
+    fn sum_bucket(b: BucketEditCounts) -> u32 {
+        b.certain + b.strong + b.weak + b.guess
+    }
+
+    #[test]
+    fn human_edit_summary_tracks_rename_reject_undo_and_override() {
+        let Ok(sess) = Session::open("/bin/true") else {
+            return;
+        };
+        let funcs = sess.functions().expect("recover functions");
+        if funcs.functions.len() < 2 {
+            return;
+        }
+        let f0 = funcs.functions[0].entry;
+        let f1 = funcs.functions[1].entry;
+
+        assert_eq!(sess.human_edit_summary(), HumanEditSummary::default());
+
+        sess.rename(f0, "custom_fn_0").expect("rename f0");
+        let s1 = sess.human_edit_summary();
+        assert_eq!(sum_pass(s1.renamed_by_pass), 1);
+        assert_eq!(sum_bucket(s1.renamed_by_bucket), 1);
+        assert_eq!(sum_pass(s1.rejected_by_pass), 0);
+
+        // Rejecting a previously renamed function counts it purely as rejected.
+        sess.reject_function(f0).expect("reject f0");
+        let s2 = sess.human_edit_summary();
+        assert_eq!(sum_pass(s2.rejected_by_pass), 1);
+        assert_eq!(sum_bucket(s2.rejected_by_bucket), 1);
+        assert_eq!(sum_pass(s2.renamed_by_pass), 0);
+        assert_eq!(sum_bucket(s2.renamed_by_bucket), 0);
+
+        // Rename a second function and verify both counts coexist.
+        sess.rename(f1, "custom_fn_1").expect("rename f1");
+        let s3 = sess.human_edit_summary();
+        assert_eq!(sum_pass(s3.rejected_by_pass), 1);
+        assert_eq!(sum_pass(s3.renamed_by_pass), 1);
+
+        // Undo removes the second rename cleanly.
+        assert!(sess.undo().expect("undo"));
+        let s4 = sess.human_edit_summary();
+        assert_eq!(sum_pass(s4.rejected_by_pass), 1);
+        assert_eq!(sum_pass(s4.renamed_by_pass), 0);
+    }
+}

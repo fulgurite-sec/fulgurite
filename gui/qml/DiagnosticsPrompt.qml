@@ -93,7 +93,7 @@ Popup {
                 Text {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: "Zero hostnames, usernames, OS/hardware IDs, locale/timezone, file paths, file hashes, symbol names, strings, virtual addresses, or binary bytes."
+                    text: "Zero user, machine, OS, hardware, resource, usage-time, IP/location, file-path, symbol-name, or binary-byte data. Reports include only the binary's SHA-256 (for deduplication), format/arch, confidence & pass histograms, and aggregate Reject/Rename counts."
                     font.family: Theme.fontUi
                     font.pixelSize: 11
                     color: theme.textSecondary

@@ -352,6 +352,12 @@ impl Session {
         self.state_read().unsaved_edits
     }
 
+    /// Aggregate human function rejection and rename counts grouped by originating pass and bucket.
+    #[must_use]
+    pub fn human_edit_summary(&self) -> edits::HumanEditSummary {
+        edits::human_edit_summary(self)
+    }
+
     /// Default XDG project directory for this binary (`.../fulgurite/projects/<sha256>`).
     pub fn default_project_dir(&self) -> PathBuf {
         edits::default_dir(self)
