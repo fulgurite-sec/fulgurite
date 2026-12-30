@@ -76,6 +76,30 @@ impl std::fmt::Display for XrefsError {
 
 impl std::error::Error for XrefsError {}
 
+pub(crate) fn cached_xrefs(
+    session: &Session,
+) -> Result<std::sync::Arc<xrefs::Xrefs>, FunctionsError> {
+    if let Some(x) = session.state_read().xrefs.as_ref() {
+        return Ok(std::sync::Arc::clone(x));
+    }
+    let arch = session.arch().ok_or(FunctionsError::NoDecoder)?;
+    let analysis = crate::functions::analyse(session)?;
+    let (_, g) = analysis.as_ref();
+    let collected = std::sync::Arc::new(xrefs::collect(
+        session.binary(),
+        session.bytes(),
+        arch,
+        Mode::Native,
+        g,
+    ));
+    let mut state = session.state_write();
+    if let Some(existing) = state.xrefs.as_ref() {
+        return Ok(std::sync::Arc::clone(existing));
+    }
+    state.xrefs = Some(std::sync::Arc::clone(&collected));
+    Ok(collected)
+}
+
 pub(crate) fn list(session: &Session, target: &XrefTarget) -> Result<XrefList, XrefsError> {
     let arch = session
         .arch()
@@ -107,8 +131,7 @@ pub(crate) fn list(session: &Session, target: &XrefTarget) -> Result<XrefList, X
             (Some(va), size)
         }
     };
-    let (_, g) = crate::functions::analyse(session).map_err(XrefsError::Functions)?;
-    let all = xrefs::collect(session.binary(), session.bytes(), arch, Mode::Native, g);
+    let all = cached_xrefs(session).map_err(XrefsError::Functions)?;
     let chosen: &[Xref] = match (target, size) {
         (Some(va), Some(n)) => all.to_range(va, Va(va.0.saturating_add(n))),
         (Some(va), None) => all.to(va),

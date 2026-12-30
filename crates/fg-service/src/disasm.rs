@@ -168,6 +168,151 @@ struct Region {
     file_offset: Option<u64>,
 }
 
+/// A virtualized disassembly window around a cursor address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DisasmWindow {
+    /// Requested anchor virtual address.
+    pub anchor: Va,
+    /// First virtual address decoded in this window.
+    pub start_va: Va,
+    /// Exclusive end virtual address decoded in this window.
+    pub end_va: Va,
+    /// Decoded listing lines inside the window.
+    pub lines: Vec<Line>,
+}
+
+/// Disassembles only the recovered CFG blocks of the function at `entry`.
+pub fn disassemble_function(
+    session: &Session,
+    entry: Va,
+    options: Options,
+) -> Result<Vec<Line>, DisasmError> {
+    let bin = session.binary();
+    let arch = arch_for(bin.arch).ok_or(DisasmError::UnsupportedArch(bin.arch))?;
+    let analysis = crate::functions::analyse(session).map_err(|_| DisasmError::Unmapped(entry))?;
+    let (_, cfg) = analysis.as_ref();
+    let func = cfg
+        .functions
+        .get(&entry)
+        .ok_or(DisasmError::Unmapped(entry))?;
+    let names = Names::build(session, arch);
+    let mut out = Vec::new();
+    for (&start, blk) in &func.blocks {
+        let region = Region {
+            name: None,
+            start: start.0,
+            end: blk.end.0,
+            count: None,
+            file_offset: None,
+        };
+        let _ = sweep(session, arch, &names, &region, options, &mut |l| {
+            out.push(l);
+            ControlFlow::Continue(())
+        });
+    }
+    Ok(out)
+}
+
+/// Returns a bounded virtualized disassembly window around `anchor`.
+///
+/// When `before_lines > 0`, the upward start address snaps cleanly to the
+/// nearest preceding symbol, label, or recovered basic-block boundary so
+/// variable-length x86 instructions stay aligned.
+pub fn window(
+    session: &Session,
+    anchor: Va,
+    before_lines: usize,
+    after_lines: usize,
+    options: Options,
+) -> Result<DisasmWindow, DisasmError> {
+    let bin = session.binary();
+    let arch = arch_for(bin.arch).ok_or(DisasmError::UnsupportedArch(bin.arch))?;
+    if bytes_at(session, anchor.0).is_none() {
+        return Err(DisasmError::Unmapped(anchor));
+    }
+    let names = Names::build(session, arch);
+    let (reg_start, reg_end) = region_bounds_for(bin, anchor.0);
+    let max_back = (before_lines as u64).saturating_mul(arch.max_insn_len() as u64);
+    let desired_start = anchor.0.saturating_sub(max_back).max(reg_start);
+
+    // Snap upward start to a clean instruction boundary (label, symbol, or cached block start).
+    let mut start_va = if before_lines == 0 {
+        anchor.0
+    } else {
+        let mut best: Option<u64> = names
+            .labels
+            .range(desired_start..=anchor.0)
+            .next()
+            .map(|(&va, _)| va);
+        if let Some(Ok(arc)) = session.state_read().analysis.as_ref() {
+            for f in arc.1.functions.values() {
+                if let Some((&bva, _)) = f.blocks.range(Va(desired_start)..=anchor).next() {
+                    best = Some(match best {
+                        Some(cur) => cur.min(bva.0),
+                        None => bva.0,
+                    });
+                }
+            }
+        }
+        best.unwrap_or(anchor.0)
+    };
+    if start_va < reg_start {
+        start_va = reg_start;
+    }
+
+    let max_insns = before_lines
+        .saturating_add(after_lines)
+        .saturating_add(1)
+        .min(4096);
+    let region = Region {
+        name: None,
+        start: start_va,
+        end: reg_end,
+        count: Some(max_insns),
+        file_offset: None,
+    };
+    let mut lines = Vec::new();
+    let _ = sweep(session, arch, &names, &region, options, &mut |l| {
+        lines.push(l);
+        ControlFlow::Continue(())
+    });
+
+    let end_va = lines
+        .iter()
+        .rev()
+        .find_map(|l| match l {
+            Line::Insn(il) => Some(Va(il.insn.va.0.saturating_add(il.insn.len()))),
+            Line::Bad { va, bytes, .. } => Some(Va(va.0.saturating_add(bytes.len() as u64))),
+            _ => None,
+        })
+        .unwrap_or(Va(start_va));
+
+    Ok(DisasmWindow {
+        anchor,
+        start_va: Va(start_va),
+        end_va,
+        lines,
+    })
+}
+
+fn region_bounds_for(bin: &LoadedBinary, va: u64) -> (u64, u64) {
+    for s in &bin.sections {
+        if let Some(sva) = s.va {
+            let end = sva.0.saturating_add(s.size.min(s.file_size));
+            if va >= sva.0 && va < end {
+                return (sva.0, end);
+            }
+        }
+    }
+    for s in &bin.segments {
+        let end = s.va.0.saturating_add(s.file_size.min(s.mem_size));
+        if va >= s.va.0 && va < end {
+            return (s.va.0, end);
+        }
+    }
+    (va, va.saturating_add(1))
+}
+
 /// Disassembles `target` of the session's binary.
 pub fn disassemble(
     session: &Session,
@@ -625,7 +770,30 @@ impl Names {
             sections,
         };
         names.add_plt_stubs(session, arch);
+        names.apply_user_names(session);
         names
+    }
+
+    /// Overlays live user renames ahead of declared/inferred symbols so
+    /// listings, xrefs, and MIR call annotations update immediately.
+    fn apply_user_names(&mut self, session: &Session) {
+        let user_names = session.user_names();
+        if user_names.is_empty() {
+            return;
+        }
+        for (va, name) in user_names {
+            let entry = self.labels.entry(va.0).or_default();
+            entry.0.retain(|existing| existing != &name);
+            entry.0.insert(0, name.clone());
+            self.symbols.retain(|s| s.va != va.0);
+            self.symbols.push(Named {
+                va: va.0,
+                size: 0,
+                name,
+                is_func: true,
+            });
+        }
+        self.symbols.sort_by_key(|s| s.va);
     }
 
     /// Names ELF PLT stubs `name@plt` after the slot their indirect jump reads,

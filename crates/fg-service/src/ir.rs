@@ -414,7 +414,8 @@ pub(crate) fn for_each(
     let arch = session
         .arch()
         .ok_or(IrError::Functions(FunctionsError::NoDecoder))?;
-    let (store, g) = crate::functions::analyse(session).map_err(IrError::Functions)?;
+    let analysis = crate::functions::analyse(session).map_err(IrError::Functions)?;
+    let (store, g) = analysis.as_ref();
     let bin = session.binary();
     let namer = Namer::new(session, arch);
 

@@ -71,23 +71,39 @@ impl std::fmt::Display for FunctionsError {
 impl std::error::Error for FunctionsError {}
 
 /// The seed pass and CFG recovery: the facts and the CFG they give, cached
-/// lazily on the session.
-pub(crate) fn analyse(session: &Session) -> Result<&(FactStore, cfg::Cfg), FunctionsError> {
+/// lazily on the session as an MVCC snapshot.
+pub(crate) fn analyse(
+    session: &Session,
+) -> Result<std::sync::Arc<(FactStore, cfg::Cfg)>, FunctionsError> {
     let arch = session.arch().ok_or(FunctionsError::NoDecoder)?;
-    let cached = session.analysis.get_or_init(|| {
+    if let Some(res) = session.state_read().analysis.as_ref() {
+        return res.clone().map_err(FunctionsError::Pass);
+    }
+
+    let user_layer = session.state_read().user_layer.clone();
+    let computed: Result<std::sync::Arc<(FactStore, cfg::Cfg)>, String> = (|| {
         let bin = session.binary();
         let mut store = FactStore::new();
         seeds::add_seed_facts(bin, &mut store).map_err(|e| e.to_string())?;
+        crate::edits::apply_user_layer_to_store(&mut store, &user_layer)
+            .map_err(|e| e.to_string())?;
         let g = cfg::recover(bin, session.bytes(), arch, Mode::Native, &mut store)
             .map_err(|e| e.to_string())?;
-        Ok((store, g))
-    });
-    cached.as_ref().map_err(|e| FunctionsError::Pass(e.clone()))
+        Ok(std::sync::Arc::new((store, g)))
+    })();
+
+    let mut state = session.state_write();
+    if let Some(existing) = state.analysis.as_ref() {
+        return existing.clone().map_err(FunctionsError::Pass);
+    }
+    state.analysis = Some(computed.clone());
+    computed.map_err(FunctionsError::Pass)
 }
 
 pub(crate) fn recover(session: &Session) -> Result<Functions, FunctionsError> {
     let arch = session.arch().ok_or(FunctionsError::NoDecoder)?;
-    let (store, g) = analyse(session)?;
+    let analysis = analyse(session)?;
+    let (store, g) = analysis.as_ref();
     let labels = crate::disasm::code_labels(session, arch);
     let mut functions = Vec::with_capacity(g.functions.len());
     for (&entry, f) in &g.functions {
