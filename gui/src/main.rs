@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 MD Naved Raja Khan
+// SPDX-License-Identifier: Apache-2.0
+
+//! Native Rust + QML desktop workbench for Fulgurite (`fulg-gui`).
+
+mod controller;
+mod diagnostics;
+mod highlight;
+mod http;
+mod hub;
+mod models;
+mod theme_bridge;
+mod worker;
+
+use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQuickStyle, QString, QUrl};
+use std::env;
+
+fn main() {
+    let mut smoke_test = false;
+    let mut binary_path: Option<String> = None;
+
+    for arg in env::args().skip(1) {
+        if arg == "--smoke-test" {
+            smoke_test = true;
+        } else if binary_path.is_none() && !arg.starts_with('-') {
+            binary_path = Some(arg);
+        }
+    }
+
+    let app_hub = hub::hub();
+    if let Ok(mut guard) = app_hub.smoke_test_mode.lock() {
+        *guard = smoke_test;
+    }
+    if let Some(path) = binary_path
+        && let Ok(mut guard) = app_hub.startup_binary.lock()
+    {
+        *guard = Some(path);
+    }
+
+    // Use Qt's Basic style so custom 24+ dark/light themes render cleanly
+    // without OS widget-theme bleed across Linux/Windows/macOS.
+    QQuickStyle::set_style(&QString::from("Basic"));
+
+    let mut app = QGuiApplication::new();
+    let mut engine = QQmlApplicationEngine::new();
+
+    if let Some(engine) = engine.as_mut() {
+        engine.load(&QUrl::from("qrc:/qt/qml/com/fulgurite/gui/qml/Main.qml"));
+    }
+
+    if let Some(app) = app.as_mut() {
+        app.exec();
+    }
+}

@@ -1,0 +1,398 @@
+// SPDX-FileCopyrightText: 2026 MD Naved Raja Khan
+// SPDX-License-Identifier: Apache-2.0
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import com.fulgurite.gui
+
+Rectangle {
+    id: bar
+    required property ThemeBridge theme
+    required property AppController controller
+
+    signal openBinaryClicked()
+    signal commandPaletteClicked()
+    signal themeStoreClicked()
+    signal diagnosticsClicked()
+
+    color: theme.bgElevated
+
+    function mitColor(level) {
+        if (level === "good") return theme.confCertain
+        if (level === "warn") return theme.confMedium
+        if (level === "bad") return theme.confLow
+        return theme.textMuted
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        spacing: 8
+
+        // Brand + Open
+        RowLayout {
+            spacing: 6
+            Rectangle {
+                width: 22
+                height: 22
+                radius: Theme.radiusSm
+                color: theme.bgSurface
+                border.color: theme.accent
+                border.width: 1
+                Text {
+                    anchors.centerIn: parent
+                    text: "F"
+                    font.family: Theme.fontUi
+                    font.pixelSize: 12
+                    font.weight: Font.Bold
+                    color: theme.accent
+                }
+            }
+            Text {
+                text: "Fulgurite"
+                font.family: Theme.fontUi
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+                color: theme.textPrimary
+            }
+        }
+
+        // Binary name + arch + checksec badges
+        RowLayout {
+            visible: controller.hasBinary
+            spacing: 6
+
+            Rectangle {
+                width: 1
+                height: 16
+                color: theme.borderSubtle
+            }
+
+            Text {
+                text: controller.binaryName
+                font.family: Theme.fontMono
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                color: theme.textPrimary
+            }
+
+            Text {
+                text: controller.archChip
+                font.family: Theme.fontMono
+                font.pixelSize: 11
+                color: theme.textSecondary
+            }
+
+            Repeater {
+                model: [
+                    { label: "PIE", level: controller.pieLevel },
+                    { label: "NX", level: controller.nxLevel },
+                    { label: controller.relroLabel, level: controller.relroLevel },
+                    { label: "CANARY", level: controller.canaryLevel }
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    height: 18
+                    implicitWidth: badgeTxt.implicitWidth + 10
+                    radius: 3
+                    color: theme.bgSurface
+                    border.color: bar.mitColor(modelData.level)
+                    border.width: 1
+                    Text {
+                        id: badgeTxt
+                        anchors.centerIn: parent
+                        text: modelData.label
+                        font.family: Theme.fontMono
+                        font.pixelSize: 9
+                        font.weight: Font.DemiBold
+                        color: bar.mitColor(modelData.level)
+                    }
+                }
+            }
+        }
+
+        Item { Layout.fillWidth: true }
+
+        // Back / Forward
+        RowLayout {
+            spacing: 2
+            Button {
+                text: "<"
+                enabled: controller.canGoBack
+                implicitWidth: 26
+                implicitHeight: 24
+                onClicked: controller.goBack()
+                background: Rectangle {
+                    color: parent.hovered && parent.enabled ? theme.bgHover : "transparent"
+                    radius: Theme.radiusSm
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: parent.enabled ? theme.textPrimary : theme.textMuted
+                    font.family: Theme.fontMono
+                    font.pixelSize: 12
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+            Button {
+                text: ">"
+                enabled: controller.canGoForward
+                implicitWidth: 26
+                implicitHeight: 24
+                onClicked: controller.goForward()
+                background: Rectangle {
+                    color: parent.hovered && parent.enabled ? theme.bgHover : "transparent"
+                    radius: Theme.radiusSm
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: parent.enabled ? theme.textPrimary : theme.textMuted
+                    font.family: Theme.fontMono
+                    font.pixelSize: 12
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+
+        // View tabs (Workbench active; CFG Graph & Overview reserved for Steps 5-6)
+        Rectangle {
+            height: 26
+            implicitWidth: tabRow.implicitWidth + 6
+            radius: Theme.radiusSm
+            color: theme.bgSurface
+            border.color: theme.borderSubtle
+            border.width: 1
+
+            RowLayout {
+                id: tabRow
+                anchors.centerIn: parent
+                spacing: 2
+
+                Rectangle {
+                    height: 20
+                    implicitWidth: wbTxt.implicitWidth + 14
+                    radius: 3
+                    color: theme.bgSelection
+                    border.color: theme.accent
+                    border.width: 1
+                    Text {
+                        id: wbTxt
+                        anchors.centerIn: parent
+                        text: "Workbench"
+                        font.family: Theme.fontUi
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: theme.textPrimary
+                    }
+                }
+                Text {
+                    text: "CFG Graph"
+                    font.family: Theme.fontUi
+                    font.pixelSize: 11
+                    color: theme.textMuted
+                    leftPadding: 8
+                    rightPadding: 8
+                    ToolTip.visible: cfgMa.containsMouse
+                    ToolTip.text: "Interactive GPU CFG Graph lands in Step 5"
+                    MouseArea {
+                        id: cfgMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                    }
+                }
+                Text {
+                    text: "Overview"
+                    font.family: Theme.fontUi
+                    font.pixelSize: 11
+                    color: theme.textMuted
+                    leftPadding: 8
+                    rightPadding: 8
+                    ToolTip.visible: ovMa.containsMouse
+                    ToolTip.text: "Binary Overview & Checksec tab lands in Step 6"
+                    MouseArea {
+                        id: ovMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                    }
+                }
+            }
+        }
+
+        // Command Palette trigger pill
+        Rectangle {
+            height: 26
+            implicitWidth: 230
+            radius: Theme.radiusSm
+            color: paletteMa.containsMouse ? theme.bgHover : theme.bgSurface
+            border.color: paletteMa.containsMouse ? theme.borderStrong : theme.borderSubtle
+            border.width: 1
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 8
+                Text {
+                    Layout.fillWidth: true
+                    text: "Go to address, symbol, or command..."
+                    font.family: Theme.fontUi
+                    font.pixelSize: 11
+                    color: theme.textMuted
+                    elide: Text.ElideRight
+                }
+                Rectangle {
+                    height: 16
+                    implicitWidth: kTxt.implicitWidth + 8
+                    radius: 3
+                    color: theme.bgElevated
+                    border.color: theme.borderSubtle
+                    Text {
+                        id: kTxt
+                        anchors.centerIn: parent
+                        text: "Ctrl+K"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 9
+                        color: theme.textSecondary
+                    }
+                }
+            }
+
+            MouseArea {
+                id: paletteMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.commandPaletteClicked()
+            }
+        }
+
+        Item { Layout.fillWidth: true }
+
+        // Intel | AT&T syntax toggle
+        Rectangle {
+            height: 26
+            implicitWidth: syntaxRow.implicitWidth + 4
+            radius: Theme.radiusSm
+            color: theme.bgSurface
+            border.color: theme.borderSubtle
+            border.width: 1
+
+            RowLayout {
+                id: syntaxRow
+                anchors.centerIn: parent
+                spacing: 2
+
+                Rectangle {
+                    height: 20
+                    implicitWidth: 42
+                    radius: 3
+                    color: controller.syntaxMode === "intel" ? theme.bgSelection : "transparent"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "Intel"
+                        font.family: Theme.fontUi
+                        font.pixelSize: 11
+                        font.weight: controller.syntaxMode === "intel" ? Font.DemiBold : Font.Normal
+                        color: controller.syntaxMode === "intel" ? theme.textPrimary : theme.textSecondary
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: controller.setSyntax("intel")
+                    }
+                }
+                Rectangle {
+                    height: 20
+                    implicitWidth: 42
+                    radius: 3
+                    color: controller.syntaxMode === "att" ? theme.bgSelection : "transparent"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "AT&T"
+                        font.family: Theme.fontUi
+                        font.pixelSize: 11
+                        font.weight: controller.syntaxMode === "att" ? Font.DemiBold : Font.Normal
+                        color: controller.syntaxMode === "att" ? theme.textPrimary : theme.textSecondary
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: controller.setSyntax("att")
+                    }
+                }
+            }
+        }
+
+        // Open binary button
+        Button {
+            text: "Open"
+            implicitHeight: 26
+            onClicked: bar.openBinaryClicked()
+            background: Rectangle {
+                color: parent.hovered ? theme.bgHover : theme.bgSurface
+                border.color: theme.borderSubtle
+                border.width: 1
+                radius: Theme.radiusSm
+            }
+            contentItem: Text {
+                text: parent.text
+                color: theme.textPrimary
+                font.family: Theme.fontUi
+                font.pixelSize: 11
+                leftPadding: 8
+                rightPadding: 8
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
+        // Theme Store button
+        Button {
+            text: theme.activeThemeName
+            implicitHeight: 26
+            onClicked: bar.themeStoreClicked()
+            background: Rectangle {
+                color: parent.hovered ? theme.bgHover : theme.bgSurface
+                border.color: theme.borderSubtle
+                border.width: 1
+                radius: Theme.radiusSm
+            }
+            contentItem: Text {
+                text: parent.text
+                color: theme.textSecondary
+                font.family: Theme.fontUi
+                font.pixelSize: 11
+                leftPadding: 8
+                rightPadding: 8
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+
+        // Diagnostics status button
+        Button {
+            text: controller.diagnosticsOptIn ? "Stats: On" : "Stats"
+            implicitHeight: 26
+            onClicked: bar.diagnosticsClicked()
+            background: Rectangle {
+                color: parent.hovered ? theme.bgHover : theme.bgSurface
+                border.color: controller.diagnosticsOptIn ? theme.confCertain : theme.borderSubtle
+                border.width: 1
+                radius: Theme.radiusSm
+            }
+            contentItem: Text {
+                text: parent.text
+                color: controller.diagnosticsOptIn ? theme.confCertain : theme.textSecondary
+                font.family: Theme.fontUi
+                font.pixelSize: 11
+                leftPadding: 8
+                rightPadding: 8
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
+    }
+}
