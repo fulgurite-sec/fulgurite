@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use or refer to this software, please cite it as below."
 title: "Fulgurite: a disassembler whose guesses are visible, explainable and reversible"
 type: software
-version: "0.3.3"
+version: "0.3.4"
 date-released: 2026-12-31
 doi: "10.5281/zenodo.25066194"
 identifiers:
