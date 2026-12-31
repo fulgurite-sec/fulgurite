@@ -366,7 +366,7 @@ Rectangle {
                 required property bool isLinked
 
                 width: irList.width
-                height: rowKind === "block" ? 26 : Theme.codeRowHeight
+                height: rowKind === "block" ? Theme.labelRowHeight : Theme.codeRowHeight
                 color: isLinked
                        ? theme.bgLinkedHighlight
                        : (irMa.containsMouse && rowKind === "inst" ? theme.bgHover : "transparent")
@@ -400,7 +400,7 @@ Rectangle {
                         visible: irRow.originVaHex.length > 0 && irRow.rowKind === "inst"
                         text: irRow.originVaHex
                         font.family: Theme.fontMono
-                        font.pixelSize: 10
+                        font.pixelSize: Math.max(8, Math.round(10 * Theme.workbenchZoom))
                         color: irRow.isLinked ? theme.accent : theme.textMuted
                     }
                 }

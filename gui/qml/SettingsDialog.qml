@@ -15,6 +15,9 @@ Popup {
     property string draftSyntax: "intel"
     property string draftIrTier: "mir"
     property int draftMinLen: 4
+    property string draftMonoFont: "JetBrains Mono"
+    property var installedMonoFonts: []
+    property string fontFilter: ""
     property bool draftDiagOptIn: false
     property bool draftDiagSuppressed: false
     property string draftDiagEndpoint: ""
@@ -23,20 +26,73 @@ Popup {
     signal openDiagnosticsPreviewRequested()
 
     anchors.centerIn: Overlay.overlay
-    width: 660
-    height: 540
+    width: 680
+    height: 600
     padding: 0
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
+    TextMetrics { id: monoProbeA; font.pixelSize: 16; text: "iiiiiiiiii" }
+    TextMetrics { id: monoProbeB; font.pixelSize: 16; text: "WWWWWWWWWW" }
+    TextMetrics { id: monoProbeC; font.pixelSize: 16; text: "0123456789" }
+
+    function refreshMonospaceFonts() {
+        var all = Qt.fontFamilies()
+        var found = []
+        var seen = {}
+        for (var i = 0; i < all.length; i++) {
+            var fam = all[i]
+            if (!fam || seen[fam]) continue
+            monoProbeA.font.family = fam
+            monoProbeB.font.family = fam
+            monoProbeC.font.family = fam
+            var wa = monoProbeA.advanceWidth
+            var wb = monoProbeB.advanceWidth
+            var wc = monoProbeC.advanceWidth
+            if (wa > 10 && Math.abs(wa - wb) < 0.5 && Math.abs(wa - wc) < 0.5) {
+                seen[fam] = true
+                found.push(fam)
+            }
+        }
+        var current = controller.monoFontFamily
+        if (current && current.length > 0 && !seen[current]) {
+            seen[current] = true
+            found.push(current)
+        }
+        if (!seen["JetBrains Mono"]) {
+            found.push("JetBrains Mono")
+        }
+        found.sort(function(a, b) {
+            return a.toLowerCase().localeCompare(b.toLowerCase())
+        })
+        dlg.installedMonoFonts = found
+    }
+
+    function filteredMonoFonts() {
+        var q = dlg.fontFilter.trim().toLowerCase()
+        if (q.length === 0) return dlg.installedMonoFonts
+        var out = []
+        for (var i = 0; i < dlg.installedMonoFonts.length; i++) {
+            if (dlg.installedMonoFonts[i].toLowerCase().indexOf(q) !== -1) {
+                out.push(dlg.installedMonoFonts[i])
+            }
+        }
+        return out
+    }
+
     function openSettings() {
         dlg.draftSyntax = controller.syntaxMode
         dlg.draftIrTier = controller.defaultIrTier
         dlg.draftMinLen = controller.defaultStringMinLen
+        dlg.draftMonoFont = controller.monoFontFamily
+        dlg.fontFilter = ""
         dlg.draftDiagOptIn = controller.diagnosticsOptIn
         dlg.draftDiagSuppressed = controller.diagnosticsSuppressed
         dlg.draftDiagEndpoint = controller.diagnosticsEndpointValue
+        if (dlg.installedMonoFonts.length === 0) {
+            dlg.refreshMonospaceFonts()
+        }
         dlg.open()
     }
 
@@ -435,7 +491,184 @@ Popup {
                 }
             }
 
-            Item { Layout.fillHeight: true }
+            // Monospace Font Picker (all installed system monospace fonts)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: Theme.radiusMd
+                color: theme.bgSurface
+                border.color: theme.borderSubtle
+                border.width: 1
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            text: "Monospace Code Font (" + dlg.installedMonoFonts.length + " installed)"
+                            font.family: Theme.fontUi
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            color: theme.textPrimary
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Text {
+                            text: dlg.draftMonoFont
+                            font.family: dlg.draftMonoFont
+                            font.pixelSize: 11
+                            color: theme.accent
+                            elide: Text.ElideRight
+                        }
+
+                        Button {
+                            text: "Reset"
+                            implicitHeight: 22
+                            onClicked: dlg.draftMonoFont = "JetBrains Mono"
+                            background: Rectangle {
+                                color: parent.hovered ? theme.bgHover : theme.bgElevated
+                                border.color: theme.borderSubtle
+                                border.width: 1
+                                radius: Theme.radiusSm
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: 10
+                                color: theme.textSecondary
+                                leftPadding: 8
+                                rightPadding: 8
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Button {
+                            text: "Refresh"
+                            implicitHeight: 22
+                            onClicked: dlg.refreshMonospaceFonts()
+                            background: Rectangle {
+                                color: parent.hovered ? theme.bgHover : theme.bgElevated
+                                border.color: theme.borderSubtle
+                                border.width: 1
+                                radius: Theme.radiusSm
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: 10
+                                color: theme.textSecondary
+                                leftPadding: 8
+                                rightPadding: 8
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        implicitHeight: 28
+                        text: dlg.fontFilter
+                        placeholderText: "Filter system monospace fonts..."
+                        placeholderTextColor: theme.textMuted
+                        color: theme.textPrimary
+                        font.family: Theme.fontUi
+                        font.pixelSize: 11
+                        selectByMouse: true
+                        onTextEdited: dlg.fontFilter = text
+                        background: Rectangle {
+                            color: theme.bgElevated
+                            border.color: parent.activeFocus ? theme.accent : theme.borderSubtle
+                            border.width: 1
+                            radius: Theme.radiusSm
+                        }
+                    }
+
+                    ListView {
+                        id: monoFontList
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: dlg.filteredMonoFonts()
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                        delegate: Rectangle {
+                            id: fontRow
+                            required property string modelData
+                            readonly property bool isCurrent: dlg.draftMonoFont === modelData
+                            width: monoFontList.width - 8
+                            height: 26
+                            radius: 3
+                            color: fontRow.isCurrent
+                                   ? theme.bgSelection
+                                   : (fontMa.containsMouse ? theme.bgHover : "transparent")
+                            border.color: fontRow.isCurrent ? theme.accent : "transparent"
+                            border.width: 1
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                spacing: 8
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: fontRow.modelData
+                                    font.family: fontRow.modelData
+                                    font.pixelSize: 12
+                                    color: fontRow.isCurrent ? theme.textPrimary : theme.textSecondary
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    visible: fontRow.isCurrent
+                                    text: "Selected"
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    color: theme.accent
+                                }
+                            }
+
+                            MouseArea {
+                                id: fontMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: dlg.draftMonoFont = fontRow.modelData
+                            }
+                        }
+                    }
+
+                    // Live monospace preview strip
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 30
+                        radius: Theme.radiusSm
+                        color: theme.bgCanvas
+                        border.color: theme.borderSubtle
+                        border.width: 1
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.margins: 8
+                            text: "0x401000  mov rdi, [rsp+0x18]  ; 0O1lI != === ->"
+                            font.family: dlg.draftMonoFont
+                            font.pixelSize: 12
+                            color: theme.textPrimary
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+            }
         }
 
         // ==================== Section 3: Diagnostics & Privacy ====================
@@ -449,7 +682,7 @@ Popup {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: "Control anonymous confidence-calibration diagnostics at any time. Zero hostnames, usernames, machine IDs, locale/timezone, paths, hashes, symbols, strings, or binary bytes are ever collected."
+                text: "Control anonymous confidence-calibration diagnostics at any time. Zero user, machine, OS, hardware, usage-time, IP/location, file-path, symbol-name, or binary-byte data is ever collected."
                 font.family: Theme.fontUi
                 font.pixelSize: 11
                 color: theme.textSecondary
@@ -488,7 +721,7 @@ Popup {
                 spacing: 4
 
                 Text {
-                    text: "Collector HTTPS Endpoint (leave empty for local preview only)"
+                    text: "Collector HTTPS Endpoint (leave empty for default: https://stats.navedkhan.dev/report)"
                     font.family: Theme.fontUi
                     font.pixelSize: 11
                     color: theme.textSecondary
@@ -497,7 +730,7 @@ Popup {
                 TextField {
                     Layout.fillWidth: true
                     text: dlg.draftDiagEndpoint
-                    placeholderText: "https://... (empty = local preview only)"
+                    placeholderText: "https://stats.navedkhan.dev/report"
                     placeholderTextColor: theme.textMuted
                     color: theme.textPrimary
                     font.family: Theme.fontMono
@@ -612,6 +845,7 @@ Popup {
                             dlg.draftDiagSuppressed,
                             dlg.draftDiagEndpoint
                         )) {
+                            dlg.controller.setMonoFont(dlg.draftMonoFont)
                             dlg.close()
                         }
                     }
