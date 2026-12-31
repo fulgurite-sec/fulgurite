@@ -65,7 +65,7 @@ jobs:
     name: build ${{ matrix.target }}
     needs: check
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, qt_host: linux, qt_arch: linux_gcc_64 }
@@ -151,15 +151,20 @@ jobs:
           $bw.Dispose()
           $fs.Dispose()
           echo "FULGURITE_WIN_ICON=$icoPath" >> $env:GITHUB_ENV
-      - name: Build fulgurite
+      - name: Build fulgurite (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            export QMAKE="$QT_ROOT_DIR/bin/qmake.exe"
-          else
-            export QMAKE="$QT_ROOT_DIR/bin/qmake"
-          fi
+          export QMAKE="$QT_ROOT_DIR/bin/qmake"
           cargo build --release --locked --manifest-path gui/Cargo.toml --target "$TARGET"
+      - name: Build fulgurite (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:QMAKE = Join-Path $env:QT_ROOT_DIR "bin\qmake.exe"
+          cargo build --release --locked --manifest-path gui/Cargo.toml --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Bundle and verify (Linux)
         if: runner.os == 'Linux'
         shell: bash
@@ -258,31 +263,48 @@ jobs:
           ls -lh
       - name: Bundle and verify (Windows)
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
-          base="${VERSION%%-*}"
-          name="fulgurite-$VERSION-$TARGET"
-          mkdir -p "dist/$name"
-          cp "gui/target/$TARGET/release/fulgurite.exe" "dist/$name/"
-          cp LICENSE NOTICE README.md "dist/$name/"
-          "$QT_ROOT_DIR/bin/windeployqt.exe" --release --qmldir gui/qml \
-            --no-translations --no-compiler-runtime "dist/$name/fulgurite.exe"
-          if [ ! -f "dist/$name/platforms/qoffscreen.dll" ] && [ -f "$QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" ]; then
-            mkdir -p "dist/$name/platforms"
-            cp "$QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" "dist/$name/platforms/"
-          fi
-          # Verify bundled executable with Qt SDK environment variables cleared.
-          clean_path="$(python3 -c 'import os; qt = os.environ.get("QT_ROOT_DIR", "").lower().replace("\\", "/"); parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if not qt or qt not in p.lower().replace("\\", "/")]; print(os.pathsep.join(parts))')"
-          gui_ver="$(env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH PATH="$clean_path" "dist/$name/fulgurite.exe" --version | tr -d '\r')"
-          echo "$gui_ver"
-          [ "$gui_ver" = "fulgurite $base" ]
-          env -u QT_ROOT_DIR -u QT_PLUGIN_PATH -u QML2_IMPORT_PATH -u QML_IMPORT_PATH \
-            PATH="$clean_path" QT_QPA_PLATFORM=offscreen \
-            "dist/$name/fulgurite.exe" --smoke-test "dist/$name/fulgurite.exe"
-          cd dist || exit 1
-          7z a -tzip "$name.zip" "$name" >/dev/null
-          rm -r "$name"
-          ls -lh
+          $ErrorActionPreference = 'Stop'
+          $base = ($env:VERSION -split '-')[0]
+          $name = "fulgurite-$($env:VERSION)-$($env:TARGET)"
+          $distDir = Join-Path "dist" $name
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          Copy-Item "gui\target\$($env:TARGET)\release\fulgurite.exe" $distDir
+          Copy-Item LICENSE, NOTICE, README.md $distDir
+          & (Join-Path $env:QT_ROOT_DIR "bin\windeployqt.exe") --release --qmldir gui/qml `
+            --no-translations --no-compiler-runtime (Join-Path $distDir "fulgurite.exe")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $qoffDst = Join-Path $distDir "platforms\qoffscreen.dll"
+          $qoffSrc = Join-Path $env:QT_ROOT_DIR "plugins\platforms\qoffscreen.dll"
+          if (-not (Test-Path $qoffDst) -and (Test-Path $qoffSrc)) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $distDir "platforms") | Out-Null
+            Copy-Item $qoffSrc $qoffDst
+          }
+          # Verify bundled executable with Qt SDK environment variables and PATH entries cleared.
+          $qtNorm = ($env:QT_ROOT_DIR -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
+          $cleanParts = ($env:PATH -split ';') | Where-Object {
+            $p = ($_ -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
+            $p -and (-not $qtNorm -or -not $p.StartsWith($qtNorm))
+          }
+          $env:PATH = $cleanParts -join ';'
+          Remove-Item Env:QT_ROOT_DIR, Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -ErrorAction SilentlyContinue
+          $exe = Join-Path $distDir "fulgurite.exe"
+          $guiVer = (& $exe --version).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output $guiVer
+          if ($guiVer -ne "fulgurite $base") {
+            throw "expected 'fulgurite $base', got '$guiVer'"
+          }
+          $env:QT_QPA_PLATFORM = "offscreen"
+          & $exe --smoke-test $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location dist
+          7z a -tzip "$name.zip" $name | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force $name
+          Get-ChildItem
+          Pop-Location
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
