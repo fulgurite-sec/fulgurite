@@ -303,14 +303,17 @@ jobs:
             throw "unexpected --help output: $helpOut"
           }
           $env:QT_QPA_PLATFORM = "offscreen"
-          & $exe --smoke-test $exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $exe --smoke-test (Join-Path $env:RUNNER_TEMP "does-not-exist.exe")
-          if ($LASTEXITCODE -eq 0) {
+          $smokeOk = Start-Process -FilePath $exe -ArgumentList '--smoke-test', "`"$exe`"" -Wait -NoNewWindow -PassThru
+          if ($smokeOk.ExitCode -ne 0) {
+            throw "staged --smoke-test failed with exit code $($smokeOk.ExitCode)"
+          }
+          $missingBin = Join-Path $env:RUNNER_TEMP "does-not-exist.exe"
+          $smokeFail = Start-Process -FilePath $exe -ArgumentList '--smoke-test', "`"$missingBin`"" -Wait -NoNewWindow -PassThru
+          if ($smokeFail.ExitCode -eq 0) {
             throw "expected non-zero exit code for missing binary in --smoke-test"
           }
           # Build self-contained Windows .msi installer via WiX v5.
-          dotnet tool install --global wix --version 5.0.2
+          dotnet tool update --global wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools"
           $env:PATH = "$dotnetTools;$env:PATH"
@@ -350,9 +353,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $msiVer -ne "fulgurite $base") {
             throw "installed MSI --version failed: exit=$LASTEXITCODE out='$msiVer'"
           }
-          & $installedExe --smoke-test $installedExe
-          if ($LASTEXITCODE -ne 0) {
-            throw "installed MSI --smoke-test failed with exit code $LASTEXITCODE"
+          $msiSmoke = Start-Process -FilePath $installedExe -ArgumentList '--smoke-test', "`"$installedExe`"" -Wait -NoNewWindow -PassThru
+          if ($msiSmoke.ExitCode -ne 0) {
+            throw "installed MSI --smoke-test failed with exit code $($msiSmoke.ExitCode)"
           }
           $uninstallLog = Join-Path $env:RUNNER_TEMP "msi-uninstall.log"
           $uninst = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', "`"$msiPath`"", '/qn', '/l*v', "`"$uninstallLog`""

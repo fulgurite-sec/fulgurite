@@ -22,7 +22,7 @@ stays rejected. A **Question Mode** helps beginners know where to look.
 
 ## Status
 
-**v0.3.2** (31 December 2026): milestones M0 ("Inspect"), M1 ("Functions"), M2 ("IR"),
+**v0.3.3** (31 December 2026): milestones M0 ("Inspect"), M1 ("Functions"), M2 ("IR"),
 and M3 ("Native GUI") are done. Fulgurite loads ELF and PE files, disassembles and lifts
 x86, x86-64 and AArch64 code into a real-CPU-verified LIR/MIR/SSA intermediate
 representation with stack-frame and ABI analysis, recovers functions and cross-references
@@ -71,25 +71,25 @@ Download the desktop package or archive for your system from the
 
 | System | Package / Archive |
 |---|---|
-| Debian / Ubuntu x86-64 | `fulgurite_0.3.2_amd64.deb` |
-| Debian / Ubuntu AArch64 | `fulgurite_0.3.2_arm64.deb` |
-| Fedora / RHEL / openSUSE x86-64 (`dnf`) | `fulgurite-0.3.2-1.x86_64.rpm` |
-| Fedora / RHEL / openSUSE AArch64 (`dnf`) | `fulgurite-0.3.2-1.aarch64.rpm` |
-| Linux x86-64 (portable) | `fulgurite-0.3.2-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux AArch64 (portable) | `fulgurite-0.3.2-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS, Apple silicon | `fulgurite-0.3.2-aarch64-apple-darwin.tar.gz` |
-| macOS, Intel | `fulgurite-0.3.2-x86_64-apple-darwin.tar.gz` |
-| Windows x86-64 (installer) | `fulgurite-0.3.2-x86_64.msi` |
+| Debian / Ubuntu x86-64 | `fulgurite_0.3.3_amd64.deb` |
+| Debian / Ubuntu AArch64 | `fulgurite_0.3.3_arm64.deb` |
+| Fedora / RHEL / openSUSE x86-64 (`dnf`) | `fulgurite-0.3.3-1.x86_64.rpm` |
+| Fedora / RHEL / openSUSE AArch64 (`dnf`) | `fulgurite-0.3.3-1.aarch64.rpm` |
+| Linux x86-64 (portable) | `fulgurite-0.3.3-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux AArch64 (portable) | `fulgurite-0.3.3-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS, Apple silicon | `fulgurite-0.3.3-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `fulgurite-0.3.3-x86_64-apple-darwin.tar.gz` |
+| Windows x86-64 (installer) | `fulgurite-0.3.3-x86_64.msi` |
 
 On Debian/Ubuntu or Fedora/RHEL, install directly with your package manager (installs
 `/opt/fulgurite`, `/usr/bin/fulgurite`, app icon, and desktop entry):
 
 ```sh
-sudo apt install ./fulgurite_0.3.2_amd64.deb   # Debian / Ubuntu
-sudo dnf install ./fulgurite-0.3.2-1.x86_64.rpm # Fedora / RHEL
+sudo apt install ./fulgurite_0.3.3_amd64.deb   # Debian / Ubuntu
+sudo dnf install ./fulgurite-0.3.3-1.x86_64.rpm # Fedora / RHEL
 ```
 
-On Windows, run `fulgurite-0.3.2-x86_64.msi` to install Fulgurite to
+On Windows, run `fulgurite-0.3.3-x86_64.msi` to install Fulgurite to
 `C:\Program Files\Fulgurite`, add Start Menu and Desktop shortcuts, and add `fulgurite`
 to your system `PATH`.
 
@@ -107,7 +107,7 @@ attestation:
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS
 cosign verify-blob --bundle FILE.sigstore.json \
-  --certificate-identity "https://github.com/fulgurite-sec/fulgurite/.github/workflows/release.yml@refs/tags/v0.3.2" \
+  --certificate-identity "https://github.com/fulgurite-sec/fulgurite/.github/workflows/release.yml@refs/tags/v0.3.3" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com FILE
 gh attestation verify FILE --repo fulgurite-sec/fulgurite
 ```
