@@ -339,6 +339,12 @@ pub mod qobject {
         #[qinvokable]
         fn set_mono_font(self: Pin<&mut AppController>, font_family: QString);
 
+        /// Returns installed system monospace font families as a JSON array when
+        /// fast native discovery is available (e.g. `fc-list` on Linux), or `""`
+        /// to signal QML to fall back to filtered `Qt.fontFamilies()` probing.
+        #[qinvokable]
+        fn list_system_mono_fonts(&self) -> QString;
+
         /// Dismisses the top error banner.
         #[qinvokable]
         fn dismiss_error_banner(self: Pin<&mut AppController>);
@@ -2246,6 +2252,16 @@ impl qobject::AppController {
             .set_mono_font_family(QString::from(font_final.as_str()));
     }
 
+    pub fn list_system_mono_fonts(&self) -> QString {
+        match discover_system_mono_fonts() {
+            Some(fonts) => {
+                let json = serde_json::to_string(&fonts).unwrap_or_default();
+                QString::from(json.as_str())
+            }
+            None => QString::from(""),
+        }
+    }
+
     pub fn dismiss_error_banner(mut self: Pin<&mut Self>) {
         self.as_mut().set_error_banner(QString::from(""));
     }
@@ -2316,4 +2332,68 @@ fn parse_hex_va(s: &str) -> u64 {
         .or_else(|| hex.strip_prefix("0X"))
         .unwrap_or(hex);
     u64::from_str_radix(hex, 16).unwrap_or(0)
+}
+
+#[cfg(target_os = "linux")]
+fn discover_system_mono_fonts() -> Option<Vec<String>> {
+    let out = std::process::Command::new("fc-list")
+        .args([":mono", "family"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let families = parse_fc_list_families(&text);
+    if families.is_empty() {
+        None
+    } else {
+        Some(families)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn discover_system_mono_fonts() -> Option<Vec<String>> {
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_fc_list_families(raw: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut families = Vec::new();
+    for line in raw.lines() {
+        for part in line.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            if seen.insert(key) {
+                families.push(trimmed.to_string());
+            }
+        }
+    }
+    families.sort_by_key(|f| f.to_ascii_lowercase());
+    families
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_fc_list_families;
+
+    #[test]
+    fn parse_fc_list_families_dedups_splits_and_sorts() {
+        let sample =
+            "JetBrains Mono,JetBrains Mono NL\n  Fira Code \njetbrains mono\nAdwaita Mono,\n";
+        let got = parse_fc_list_families(sample);
+        assert_eq!(
+            got,
+            vec![
+                "Adwaita Mono",
+                "Fira Code",
+                "JetBrains Mono",
+                "JetBrains Mono NL"
+            ]
+        );
+    }
 }

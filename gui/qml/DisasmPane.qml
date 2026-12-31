@@ -340,7 +340,8 @@ Rectangle {
                     // Virtual address column
                     Text {
                         visible: rowItem.rowKind === "insn" || rowItem.rowKind === "bad"
-                        Layout.preferredWidth: Math.round(104 * Theme.workbenchZoom)
+                        Layout.preferredWidth: Math.round(96 * Theme.workbenchZoom)
+                        clip: true
                         text: rowItem.vaHex
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.fontSizeCode
@@ -350,7 +351,8 @@ Rectangle {
                     // Raw hex bytes column
                     Text {
                         visible: pane.showBytes && (rowItem.rowKind === "insn" || rowItem.rowKind === "bad")
-                        Layout.preferredWidth: Math.round(152 * Theme.workbenchZoom)
+                        Layout.preferredWidth: Math.round(140 * Theme.workbenchZoom)
+                        clip: true
                         text: rowItem.bytesHex
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.fontSizeHex
@@ -361,6 +363,8 @@ Rectangle {
                     // Syntax-highlighted instruction / label / region
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        clip: true
                         text: rowItem.richText
                         textFormat: Text.RichText
                         font.family: Theme.fontMono

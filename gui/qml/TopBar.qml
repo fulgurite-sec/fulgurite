@@ -30,9 +30,9 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 10
-        anchors.rightMargin: 10
-        spacing: 8
+        anchors.leftMargin: 8
+        anchors.rightMargin: 8
+        spacing: 6
 
         // Brand + Open
         RowLayout {
@@ -68,11 +68,13 @@ Rectangle {
             }
 
             Text {
+                Layout.maximumWidth: 165
                 text: controller.binaryName
                 font.family: Theme.fontMono
                 font.pixelSize: 12
                 font.weight: Font.DemiBold
                 color: theme.textPrimary
+                elide: Text.ElideMiddle
             }
 
             Text {
@@ -263,7 +265,9 @@ Rectangle {
         // Command Palette trigger pill
         Rectangle {
             height: 26
-            implicitWidth: 230
+            Layout.preferredWidth: 185
+            Layout.minimumWidth: 120
+            Layout.maximumWidth: 210
             radius: Theme.radiusSm
             color: paletteMa.containsMouse ? theme.bgHover : theme.bgSurface
             border.color: paletteMa.containsMouse ? theme.borderStrong : theme.borderSubtle
@@ -465,8 +469,8 @@ Rectangle {
                 color: theme.textPrimary
                 font.family: Theme.fontUi
                 font.pixelSize: 11
-                leftPadding: 8
-                rightPadding: 8
+                leftPadding: 6
+                rightPadding: 6
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
@@ -476,6 +480,7 @@ Rectangle {
         Button {
             text: theme.activeThemeName
             implicitHeight: 26
+            Layout.maximumWidth: 130
             onClicked: bar.themeStoreClicked()
             background: Rectangle {
                 color: parent.hovered ? theme.bgHover : theme.bgSurface
@@ -488,8 +493,9 @@ Rectangle {
                 color: theme.textSecondary
                 font.family: Theme.fontUi
                 font.pixelSize: 11
-                leftPadding: 8
-                rightPadding: 8
+                elide: Text.ElideRight
+                leftPadding: 6
+                rightPadding: 6
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
@@ -511,8 +517,8 @@ Rectangle {
                 color: controller.diagnosticsOptIn ? theme.confCertain : theme.textSecondary
                 font.family: Theme.fontUi
                 font.pixelSize: 11
-                leftPadding: 8
-                rightPadding: 8
+                leftPadding: 6
+                rightPadding: 6
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
@@ -536,8 +542,8 @@ Rectangle {
                 color: theme.textSecondary
                 font.family: Theme.fontUi
                 font.pixelSize: 11
-                leftPadding: 8
-                rightPadding: 8
+                leftPadding: 6
+                rightPadding: 6
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }

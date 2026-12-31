@@ -92,6 +92,7 @@ Popup {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            cacheBuffer: 0
             model: popup.model
             currentIndex: 0
             boundsBehavior: Flickable.StopAtBounds
