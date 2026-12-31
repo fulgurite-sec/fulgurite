@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 0.3.1 (2026-12-31)
+
+Desktop GUI performance, interaction, and layout polish patch release:
+
+- **Fast system monospace font discovery (`gui/`):** added native `fc-list :mono family`
+  enumeration on Linux and lazy, candidate-filtered fallback probing on macOS/Windows,
+  eliminating the ~330 MB font-cache RSS spike and UI stall when opening Settings.
+- **CFG Graph wheel zoom & keyboard zoom shortcuts:** removed the restrictive
+  multi-modifier mask on `CfgGraphView`'s `WheelHandler` so mouse-wheel zoom,
+  `Ctrl+Wheel` zoom, and two-finger trackpad pan work reliably, and consolidated
+  `StandardKey.ZoomIn` / `ZoomOut` onto `sequences:` (eliminating Qt startup warnings).
+- **Zoomed IR & Disassembly clipping:** clipped `RichText` IR and Disassembly rows so
+  long IR lines never overlap right-aligned `@0x...` origin tags at high Workbench zoom.
+- **TopBar, StatusBar & window cleanups:** kept the `Settings` button visible at
+  `1520×920` width, elided long project save paths in the bottom status bar so `Zoom:`,
+  `Graph:`, and `Cursor:` stay visible, fixed duplicate Linux window titles, removed a
+  redundant QML font binding, and eliminated `CommandPalette` `DelegateModel::cancel`
+  warnings.
+
+### DOI (2026-12-31)
+
+- 0.3.0 is archived on Zenodo. `CITATION.cff` and the README record the 0.3.0 DOI
+  (10.5281/zenodo.25819177) alongside the concept DOI (10.5281/zenodo.25066194), the
+  0.2.0 DOI (10.5281/zenodo.25697991), and the 0.1.0 DOI (10.5281/zenodo.25066195).
+
 ## 0.3.0 (2026-12-30)
 
 Intermediate-representation and native desktop GUI release: completes **Milestone M2
