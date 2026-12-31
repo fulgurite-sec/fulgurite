@@ -230,7 +230,7 @@ Rectangle {
                 required property bool hasHighlight
 
                 width: hexList.width
-                height: 20
+                height: Theme.hexRowHeight
                 color: hasHighlight
                        ? theme.bgLinkedHighlight
                        : (rowHover.containsMouse ? theme.bgHover : "transparent")
@@ -267,23 +267,23 @@ Rectangle {
                     spacing: 12
 
                     Text {
-                        Layout.preferredWidth: 82
+                        Layout.preferredWidth: Math.round(82 * Theme.workbenchZoom)
                         text: hexRow.vaHex
                         font.family: Theme.fontMono
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.fontSizeHex
                         color: hexRow.hasHighlight ? theme.textPrimary : theme.syntaxAddr
                     }
 
                     Text {
-                        Layout.preferredWidth: 82
+                        Layout.preferredWidth: Math.round(82 * Theme.workbenchZoom)
                         text: hexRow.fileOffHex
                         font.family: Theme.fontMono
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.fontSizeHex
                         color: theme.textMuted
                     }
 
                     Item {
-                        Layout.preferredWidth: 368
+                        Layout.preferredWidth: Math.round(368 * Theme.workbenchZoom)
                         Layout.fillHeight: true
 
                         Text {
@@ -292,7 +292,7 @@ Rectangle {
                             text: hexRow.bytesHtml
                             textFormat: Text.RichText
                             font.family: Theme.fontMono
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.fontSizeHex
                         }
 
                         MouseArea {
@@ -319,7 +319,7 @@ Rectangle {
                             text: hexRow.asciiHtml
                             textFormat: Text.RichText
                             font.family: Theme.fontMono
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.fontSizeHex
                         }
 
                         MouseArea {

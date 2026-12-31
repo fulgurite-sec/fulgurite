@@ -17,6 +17,14 @@ ApplicationWindow {
     title: app.hasBinary ? ("Fulgurite — " + app.binaryName) : "Fulgurite"
     color: themeBridge.bgCanvas
 
+    Component.onCompleted: Theme.fontMono = app.monoFontFamily
+
+    Binding {
+        target: Theme
+        property: "fontMono"
+        value: app.monoFontFamily
+    }
+
     property bool showFunctionsPane: true
     property bool showBottomPanel: true
     property bool showFactsInspector: true
@@ -317,6 +325,50 @@ ApplicationWindow {
         sequence: "Ctrl+,"
         onActivated: settingsDialog.openSettings()
     }
+    Shortcut {
+        sequence: StandardKey.ZoomIn
+        enabled: app.hasBinary && !root.textInputFocused
+        onActivated: {
+            if (root.activeView === "graph") {
+                cfgGraphView.zoomBy(1.15, cfgGraphView.width * 0.5, cfgGraphView.height * 0.5)
+            } else if (root.activeView === "workbench") {
+                Theme.zoomWorkbenchBy(1.12)
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+="
+        enabled: app.hasBinary && !root.textInputFocused
+        onActivated: {
+            if (root.activeView === "graph") {
+                cfgGraphView.zoomBy(1.15, cfgGraphView.width * 0.5, cfgGraphView.height * 0.5)
+            } else if (root.activeView === "workbench") {
+                Theme.zoomWorkbenchBy(1.12)
+            }
+        }
+    }
+    Shortcut {
+        sequence: StandardKey.ZoomOut
+        enabled: app.hasBinary && !root.textInputFocused
+        onActivated: {
+            if (root.activeView === "graph") {
+                cfgGraphView.zoomBy(1.0 / 1.15, cfgGraphView.width * 0.5, cfgGraphView.height * 0.5)
+            } else if (root.activeView === "workbench") {
+                Theme.zoomWorkbenchBy(1.0 / 1.12)
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+0"
+        enabled: app.hasBinary && !root.textInputFocused
+        onActivated: {
+            if (root.activeView === "graph") {
+                cfgGraphView.resetZoom100()
+            } else if (root.activeView === "workbench") {
+                Theme.resetWorkbenchZoom()
+            }
+        }
+    }
 
     function setActiveView(viewId) {
         var next = (viewId === "graph" || viewId === "overview") ? viewId : "workbench"
@@ -563,6 +615,14 @@ ApplicationWindow {
                 Rectangle {
                     anchors.fill: parent
                     color: themeBridge.bgCanvas
+
+    Component.onCompleted: Theme.fontMono = app.monoFontFamily
+
+    Binding {
+        target: Theme
+        property: "fontMono"
+        value: app.monoFontFamily
+    }
                     visible: !app.hasBinary
 
                     ColumnLayout {
@@ -854,9 +914,41 @@ ApplicationWindow {
                         SplitView.minimumWidth: 520
 
                         SplitView {
+                            id: workbenchContainer
                             anchors.fill: parent
                             visible: root.activeView === "workbench"
                             orientation: Qt.Vertical
+
+                            PinchHandler {
+                                id: workbenchPinch
+                                target: null
+                                grabPermissions: PointerHandler.CanTakeOverFromAnything
+                                property real startZoom: 1.0
+                                onActiveChanged: {
+                                    if (active) {
+                                        startZoom = Theme.workbenchZoom
+                                    }
+                                }
+                                onActiveScaleChanged: {
+                                    if (active) {
+                                        Theme.setWorkbenchZoom(startZoom * activeScale)
+                                    }
+                                }
+                            }
+
+                            WheelHandler {
+                                id: workbenchCtrlWheel
+                                target: null
+                                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                acceptedModifiers: Qt.ControlModifier
+                                onWheel: function(event) {
+                                    var dz = event.angleDelta.y !== 0 ? event.angleDelta.y : (event.pixelDelta.y * 2.0)
+                                    if (dz !== 0) {
+                                        Theme.zoomWorkbenchBy(Math.pow(1.0014, dz))
+                                        event.accepted = true
+                                    }
+                                }
+                            }
 
                             handle: Rectangle {
                                 implicitHeight: 1
@@ -1205,6 +1297,19 @@ ApplicationWindow {
                 }
 
                 Item { Layout.fillWidth: true }
+
+                Text {
+                    visible: root.activeView === "workbench" && Math.abs(Theme.workbenchZoom - 1.0) > 0.005
+                    text: "Zoom: " + Math.round(Theme.workbenchZoom * 100) + "%"
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.fontSizeSm
+                    color: themeBridge.accent
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: Theme.resetWorkbenchZoom()
+                    }
+                }
 
                 Text {
                     visible: root.activeView === "graph" && graphNodeModel.layoutStatusText.length > 0
