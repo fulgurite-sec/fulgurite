@@ -316,7 +316,7 @@ Rectangle {
                 required property bool hasTarget
 
                 width: disasmList.width
-                height: rowKind === "label" ? 26 : Theme.codeRowHeight
+                height: rowKind === "label" ? Theme.labelRowHeight : Theme.codeRowHeight
                 color: isSelected
                        ? theme.bgLinkedHighlight
                        : (rowMa.containsMouse && rowKind === "insn" ? theme.bgHover : "transparent")
@@ -340,7 +340,7 @@ Rectangle {
                     // Virtual address column
                     Text {
                         visible: rowItem.rowKind === "insn" || rowItem.rowKind === "bad"
-                        Layout.preferredWidth: 104
+                        Layout.preferredWidth: Math.round(104 * Theme.workbenchZoom)
                         text: rowItem.vaHex
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.fontSizeCode
@@ -350,10 +350,10 @@ Rectangle {
                     // Raw hex bytes column
                     Text {
                         visible: pane.showBytes && (rowItem.rowKind === "insn" || rowItem.rowKind === "bad")
-                        Layout.preferredWidth: 152
+                        Layout.preferredWidth: Math.round(152 * Theme.workbenchZoom)
                         text: rowItem.bytesHex
                         font.family: Theme.fontMono
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.fontSizeHex
                         color: theme.syntaxBytes
                         elide: Text.ElideRight
                     }

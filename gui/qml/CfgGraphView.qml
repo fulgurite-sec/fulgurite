@@ -534,7 +534,7 @@ Rectangle {
                 }
             }
 
-            // Background pan & wheel-zoom input layer
+            // Background click-drag pan layer
             MouseArea {
                 id: panArea
                 anchors.fill: parent
@@ -556,10 +556,62 @@ Rectangle {
                         lastY = mouse.y
                     }
                 }
-                onWheel: function(wheel) {
-                    var factor = wheel.angleDelta.y > 0 ? 1.12 : (1.0 / 1.12)
-                    view.zoomBy(factor, wheel.x, wheel.y)
-                    wheel.accepted = true
+            }
+
+            // Native two-finger pinch-to-zoom (Wayland/X11/macOS/Windows trackpads & touch)
+            PinchHandler {
+                id: graphPinch
+                target: null
+                grabPermissions: PointerHandler.CanTakeOverFromAnything
+
+                property real startZoom: 1.0
+                property real startPanX: 0.0
+                property real startPanY: 0.0
+                property real startCx: 0.0
+                property real startCy: 0.0
+
+                function applyPinch() {
+                    if (!active || startZoom <= 0) return
+                    var nextZoom = Math.max(0.03, Math.min(2.5, startZoom * activeScale))
+                    var wx = (startCx - startPanX) / startZoom
+                    var wy = (startCy - startPanY) / startZoom
+                    view.zoom = nextZoom
+                    view.panX = centroid.position.x - wx * nextZoom
+                    view.panY = centroid.position.y - wy * nextZoom
+                }
+
+                onActiveChanged: {
+                    if (active) {
+                        startZoom = view.zoom
+                        startPanX = view.panX
+                        startPanY = view.panY
+                        startCx = centroid.position.x
+                        startCy = centroid.position.y
+                    }
+                }
+                onActiveScaleChanged: applyPinch()
+                onCentroidChanged: applyPinch()
+            }
+
+            // Proportional wheel zoom (mouse wheel & Ctrl+scroll) and smooth touchpad pan
+            WheelHandler {
+                id: graphWheel
+                target: null
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                acceptedModifiers: Qt.NoModifier | Qt.ControlModifier | Qt.ShiftModifier
+                onWheel: function(event) {
+                    if ((event.modifiers & Qt.ControlModifier) !== 0) {
+                        var dz = event.angleDelta.y !== 0 ? event.angleDelta.y : (event.pixelDelta.y * 2.0)
+                        if (dz !== 0) {
+                            view.zoomBy(Math.pow(1.0018, dz), event.x, event.y)
+                        }
+                    } else if (event.pixelDelta.x !== 0 || event.pixelDelta.y !== 0) {
+                        view.panX += event.pixelDelta.x
+                        view.panY += event.pixelDelta.y
+                    } else if (event.angleDelta.y !== 0) {
+                        view.zoomBy(Math.pow(1.0012, event.angleDelta.y), event.x, event.y)
+                    }
+                    event.accepted = true
                 }
             }
 
