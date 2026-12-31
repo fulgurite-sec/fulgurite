@@ -115,6 +115,7 @@ pub mod qobject {
         // --- Settings & Keybind Presets ---
         #[qproperty(QString, default_ir_tier)]
         #[qproperty(i32, default_string_min_len)]
+        #[qproperty(QString, mono_font_family)]
         #[qproperty(QString, settings_error)]
         #[qproperty(QString, keybind_preset)]
         #[qproperty(QString, key_palette)]
@@ -334,6 +335,10 @@ pub mod qobject {
             diag_endpoint: QString,
         ) -> bool;
 
+        /// Applies and persists the user-selected system monospace font family.
+        #[qinvokable]
+        fn set_mono_font(self: Pin<&mut AppController>, font_family: QString);
+
         /// Dismisses the top error banner.
         #[qinvokable]
         fn dismiss_error_banner(self: Pin<&mut AppController>);
@@ -478,6 +483,7 @@ pub struct AppControllerRust {
 
     default_ir_tier: QString,
     default_string_min_len: i32,
+    mono_font_family: QString,
     settings_error: QString,
     keybind_preset: QString,
     key_palette: QString,
@@ -533,6 +539,11 @@ impl Default for AppControllerRust {
             "mir"
         };
         let min_len = cfg.default_string_min_len.clamp(2, 64) as i32;
+        let mono_font_str = if cfg.mono_font_family.trim().is_empty() {
+            "JetBrains Mono"
+        } else {
+            cfg.mono_font_family.trim()
+        };
         let recent_json = encode_recent_files_json(&cfg.recent_files);
         let folder_url = cfg
             .last_open_dir
@@ -639,6 +650,7 @@ impl Default for AppControllerRust {
 
             default_ir_tier: QString::from(ir_tier_str),
             default_string_min_len: min_len,
+            mono_font_family: QString::from(mono_font_str),
             settings_error: QString::from(""),
             keybind_preset: QString::from(preset.id()),
             key_palette: QString::from(kb.palette),
@@ -2148,7 +2160,7 @@ impl qobject::AppController {
         let ep_trimmed = ep_raw.trim();
         if !ep_trimmed.is_empty() && !ep_trimmed.starts_with("https://") {
             self.as_mut().set_settings_error(QString::from(
-                "Diagnostics endpoint must start with https:// (or leave empty for local preview).",
+                "Diagnostics endpoint must start with https:// (or leave empty for default).",
             ));
             return false;
         }
@@ -2211,6 +2223,27 @@ impl qobject::AppController {
         push_console("ok", "Saved GUI settings");
         self.as_mut().console_updated();
         true
+    }
+
+    pub fn set_mono_font(mut self: Pin<&mut Self>, font_family: QString) {
+        let font_clean: String = font_family
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        let font_final = if font_clean.trim().is_empty() {
+            "JetBrains Mono".to_string()
+        } else {
+            font_clean.trim().to_string()
+        };
+        if let Ok(mut cfg) = hub().config.lock() {
+            cfg.mono_font_family.clone_from(&font_final);
+            if !self.rust().smoke_test {
+                let _ = cfg.save(&GuiConfig::default_path());
+            }
+        }
+        self.as_mut()
+            .set_mono_font_family(QString::from(font_final.as_str()));
     }
 
     pub fn dismiss_error_banner(mut self: Pin<&mut Self>) {

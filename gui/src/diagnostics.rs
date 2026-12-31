@@ -59,6 +59,13 @@ pub struct GuiConfig {
     /// Local-only list of project binary SHA-256 digests opted in to anonymous diagnostics.
     #[serde(default)]
     pub diagnostics_opted_in_projects: Vec<String>,
+    /// User-selected monospace font family for disassembly, IR, hex, and graph views.
+    #[serde(default = "default_mono_font")]
+    pub mono_font_family: String,
+}
+
+fn default_mono_font() -> String {
+    "JetBrains Mono".to_string()
 }
 
 fn default_theme_id() -> String {
@@ -95,6 +102,7 @@ impl Default for GuiConfig {
             recent_files: Vec::new(),
             last_open_dir: None,
             diagnostics_opted_in_projects: Vec::new(),
+            mono_font_family: default_mono_font(),
         }
     }
 }
@@ -508,6 +516,7 @@ mod tests {
         assert_eq!(def.keybind_preset, "fulgurite");
         assert_eq!(def.default_ir_tier, "mir");
         assert_eq!(def.default_string_min_len, 4);
+        assert_eq!(def.mono_font_family, "JetBrains Mono");
 
         let dir = std::env::temp_dir().join(format!("fg-gui-cfg-test-{}", std::process::id()));
         let path = dir.join("gui.json");
@@ -523,6 +532,7 @@ mod tests {
             recent_files: vec!["/bin/true".into()],
             last_open_dir: Some("/bin".into()),
             diagnostics_opted_in_projects: vec!["deadbeef".into()],
+            mono_font_family: "Maple Mono".into(),
         };
         cfg.save(&path).expect("save config");
         let loaded = GuiConfig::load_or_default(&path);
@@ -572,6 +582,7 @@ mod tests {
         assert_eq!(parsed.keybind_preset, "fulgurite");
         assert_eq!(parsed.default_ir_tier, "mir");
         assert_eq!(parsed.default_string_min_len, 4);
+        assert_eq!(parsed.mono_font_family, "JetBrains Mono");
     }
 
     #[test]
