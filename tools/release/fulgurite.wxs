@@ -11,8 +11,8 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Fulgurite is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <Icon Id="FulguriteIcon" SourceFile="$(var.IconPath)" />
-    <Property Id="ARPPRODUCTICON" Value="FulguriteIcon" />
+    <Icon Id="FulguriteIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="FulguriteIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/fulgurite-sec/fulgurite" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
 
@@ -37,16 +37,16 @@
         <Shortcut Id="StartMenuShortcut"
                   Directory="ProgramMenuFolder"
                   Name="Fulgurite"
-                  Description="Fulgurite — Evidence-backed binary analysis workbench"
+                  Description="Fulgurite - Evidence-backed binary analysis workbench"
                   WorkingDirectory="INSTALLFOLDER"
-                  Icon="FulguriteIcon"
+                  Icon="FulguriteIcon.ico"
                   Advertise="yes" />
         <Shortcut Id="DesktopShortcut"
                   Directory="DesktopFolder"
                   Name="Fulgurite"
-                  Description="Fulgurite — Evidence-backed binary analysis workbench"
+                  Description="Fulgurite - Evidence-backed binary analysis workbench"
                   WorkingDirectory="INSTALLFOLDER"
-                  Icon="FulguriteIcon"
+                  Icon="FulguriteIcon.ico"
                   Advertise="yes" />
       </File>
       <Environment Id="FulguritePath"

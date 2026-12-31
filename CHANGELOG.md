@@ -2,16 +2,18 @@
 
 ## Unreleased
 
-## 0.3.2 (2026-12-31)
+## 0.3.3 (2026-12-31)
 
-Windows `.msi` system installer and Windows desktop polish release:
+Windows `.msi` system installer and Windows desktop polish release (supersedes unpublished
+`v0.3.2` tag):
 
 - **Windows `.msi` installer (`tools/release/fulgurite.wxs`, `.github/workflows/release.yml`):**
   replaced the portable Windows `.zip` with a self-contained WiX v5 `.msi` installer
-  (`fulgurite-0.3.2-x86_64.msi`) that installs `fulgurite.exe` and its bundled Qt 6.8
+  (`fulgurite-0.3.3-x86_64.msi`) that installs `fulgurite.exe` and its bundled Qt 6.8
   runtime into `C:\Program Files\Fulgurite`, creates Start Menu and Desktop shortcuts with
   the Fulgurite logo, adds the install directory to system `PATH`, supports in-place
-  `MajorUpgrade`, and is verified end-to-end in CI (`msiexec /i` → run → `msiexec /x`).
+  `MajorUpgrade`, and is verified end-to-end in CI (`msiexec /i` → synchronous
+  `Start-Process -Wait` `--smoke-test` → `msiexec /x`).
 - **Windows GUI subsystem (`gui/src/main.rs`):** switched `fulgurite.exe` to PE Subsystem
   `WINDOWS` (`windows_subsystem = "windows"`) so double-clicking from Start Menu or Explorer
   no longer spawns a background console window, while attaching to the parent console on
