@@ -11,6 +11,7 @@ use fg_service::hex::HexByteState;
 use fg_service::ir::{Flow, TokenKind};
 use fg_theme::openvsx::OpenVsxEntry;
 use fg_theme::{Theme, ThemePalette, ThemeRegistry, default_theme};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -368,6 +369,7 @@ pub struct AppHub {
     pub diagnostics_report: Mutex<DiagnosticReport>,
     pub startup_binary: Mutex<Option<String>>,
     pub smoke_test_mode: Mutex<bool>,
+    pub smoke_test_failed: AtomicBool,
 }
 
 static HUB: OnceLock<AppHub> = OnceLock::new();
@@ -414,6 +416,7 @@ pub fn hub() -> &'static AppHub {
             diagnostics_report: Mutex::new(DiagnosticReport::empty_preview()),
             startup_binary: Mutex::new(None),
             smoke_test_mode: Mutex::new(false),
+            smoke_test_failed: AtomicBool::new(false),
         }
     })
 }

@@ -3,6 +3,8 @@
 
 //! Native Rust + QML desktop workbench for Fulgurite (`fulgurite`).
 
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod controller;
 mod diagnostics;
 mod facts_model;
@@ -22,20 +24,85 @@ mod xrefs_model;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQuickStyle, QString, QUrl};
 use std::env;
+use std::io::Write;
+use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 
-fn main() {
+#[cfg(target_os = "windows")]
+fn attach_parent_console_if_needed() {
+    use std::ffi::c_void;
+
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+
+    // Only attach when stdout or stderr is unattached (interactive cmd/pwsh).
+    // When redirected to a pipe or file, Windows already provides valid handles.
+    // SAFETY: Standard Win32 kernel32 handle query and console attachment.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let err = GetStdHandle(STD_ERROR_HANDLE);
+        let missing = |h: *mut c_void| h.is_null() || h == INVALID_HANDLE_VALUE;
+        if missing(out) || missing(err) {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        "Fulgurite {} — Evidence-backed native binary analysis workbench\n\
+         \n\
+         Usage: fulgurite [OPTIONS] [BINARY]\n\
+         \n\
+         Arguments:\n\
+           [BINARY]      Optional ELF or PE binary to open on startup\n\
+         \n\
+         Options:\n\
+           -h, --help    Print help information and exit\n\
+           -V, --version Print version information and exit\n\
+           --smoke-test  Run headless startup/analysis check and exit",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let cli_mode = args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--version" | "-V" | "--help" | "-h" | "--smoke-test"
+        )
+    });
+    if cli_mode {
+        #[cfg(target_os = "windows")]
+        attach_parent_console_if_needed();
+    }
+
     let mut smoke_test = false;
     let mut binary_path: Option<String> = None;
 
-    for arg in env::args().skip(1) {
+    for arg in &args {
         if arg == "--version" || arg == "-V" {
             println!("fulgurite {}", env!("CARGO_PKG_VERSION"));
-            return;
+            let _ = std::io::stdout().flush();
+            return ExitCode::SUCCESS;
+        }
+        if arg == "--help" || arg == "-h" {
+            print_help();
+            let _ = std::io::stdout().flush();
+            return ExitCode::SUCCESS;
         }
         if arg == "--smoke-test" {
             smoke_test = true;
         } else if binary_path.is_none() && !arg.starts_with('-') {
-            binary_path = Some(arg);
+            binary_path = Some(arg.clone());
         }
     }
 
@@ -81,4 +148,11 @@ fn main() {
     if let Some(app) = app.as_mut() {
         app.exec();
     }
+
+    if smoke_test && app_hub.smoke_test_failed.load(Ordering::Relaxed) {
+        let _ = std::io::stderr().flush();
+        return ExitCode::FAILURE;
+    }
+
+    ExitCode::SUCCESS
 }

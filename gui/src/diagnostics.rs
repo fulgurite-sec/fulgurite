@@ -35,8 +35,10 @@ pub struct GuiConfig {
     /// When `false` (default), the startup diagnostics prompt is shown on every launch.
     #[serde(default)]
     pub diagnostics_prompt_suppressed: bool,
-    /// Whether the user opted in to sharing anonymous confidence calibration stats.
-    #[serde(default)]
+    /// Legacy global opt-in flag kept only for backward-compatible
+    /// deserialization of pre-v0.3.0 `gui.json` files. Per-project opt-in is
+    /// persisted in `diagnostics_opted_in_projects`.
+    #[serde(default, skip_serializing)]
     pub diagnostics_opt_in: bool,
     /// Optional HTTPS collector endpoint URL (`None` = local preview only).
     #[serde(default)]
@@ -109,29 +111,54 @@ impl Default for GuiConfig {
 
 impl GuiConfig {
     /// Default config path (`$XDG_CONFIG_HOME/fulgurite/gui.json`,
-    /// `$HOME/.config/fulgurite/gui.json`, or `%APPDATA%\fulgurite\gui.json` on Windows).
+    /// `%APPDATA%\fulgurite\gui.json` on Windows, or
+    /// `$HOME/.config/fulgurite/gui.json` on Unix).
     #[must_use]
     pub fn default_path() -> PathBuf {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(|h| PathBuf::from(h).join(".config"))
-            })
-            .or_else(|| {
-                std::env::var_os("APPDATA")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-            })
-            .or_else(|| {
-                std::env::var_os("USERPROFILE")
-                    .filter(|v| !v.is_empty())
-                    .map(|h| PathBuf::from(h).join(".config"))
-            })
-            .unwrap_or_else(std::env::temp_dir);
+        let base = Self::resolve_config_base(
+            cfg!(target_os = "windows"),
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("APPDATA"),
+            std::env::var_os("HOME"),
+            std::env::var_os("USERPROFILE"),
+        );
         base.join("fulgurite").join("gui.json")
+    }
+
+    fn resolve_config_base(
+        is_windows: bool,
+        xdg: Option<std::ffi::OsString>,
+        appdata: Option<std::ffi::OsString>,
+        home: Option<std::ffi::OsString>,
+        userprofile: Option<std::ffi::OsString>,
+    ) -> PathBuf {
+        let non_empty =
+            |v: Option<std::ffi::OsString>| v.filter(|s| !s.is_empty()).map(PathBuf::from);
+        if let Some(dir) = non_empty(xdg) {
+            return dir;
+        }
+        if is_windows {
+            if let Some(dir) = non_empty(appdata) {
+                return dir;
+            }
+            if let Some(dir) = non_empty(userprofile) {
+                return dir.join(".config");
+            }
+            if let Some(dir) = non_empty(home) {
+                return dir.join(".config");
+            }
+        } else {
+            if let Some(dir) = non_empty(home) {
+                return dir.join(".config");
+            }
+            if let Some(dir) = non_empty(appdata) {
+                return dir;
+            }
+            if let Some(dir) = non_empty(userprofile) {
+                return dir.join(".config");
+            }
+        }
+        std::env::temp_dir()
     }
 
     /// Loads config from `path`, returning [`GuiConfig::default`] if missing or corrupt.
@@ -524,7 +551,7 @@ mod tests {
             active_theme_id: "catppuccin-mocha".into(),
             syntax_mode: "att".into(),
             diagnostics_prompt_suppressed: true,
-            diagnostics_opt_in: true,
+            diagnostics_opt_in: false,
             diagnostics_endpoint: Some("https://telemetry.example/v1/report".into()),
             keybind_preset: "ida".into(),
             default_ir_tier: "lir".into(),
@@ -535,9 +562,35 @@ mod tests {
             mono_font_family: "Maple Mono".into(),
         };
         cfg.save(&path).expect("save config");
+        let raw = fs::read_to_string(&path).expect("read saved config");
+        assert!(
+            !raw.contains("\"diagnostics_opt_in\""),
+            "stale global diagnostics_opt_in should not be serialized"
+        );
         let loaded = GuiConfig::load_or_default(&path);
         assert_eq!(loaded, cfg);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_config_prefers_appdata_over_home() {
+        let base = GuiConfig::resolve_config_base(
+            true,
+            None,
+            Some("C:\\Users\\nk\\AppData\\Roaming".into()),
+            Some("C:\\Users\\nk".into()),
+            Some("C:\\Users\\nk".into()),
+        );
+        assert_eq!(base, PathBuf::from("C:\\Users\\nk\\AppData\\Roaming"));
+
+        let xdg_override = GuiConfig::resolve_config_base(
+            true,
+            Some("D:\\custom-cfg".into()),
+            Some("C:\\Users\\nk\\AppData\\Roaming".into()),
+            Some("C:\\Users\\nk".into()),
+            Some("C:\\Users\\nk".into()),
+        );
+        assert_eq!(xdg_override, PathBuf::from("D:\\custom-cfg"));
     }
 
     #[test]

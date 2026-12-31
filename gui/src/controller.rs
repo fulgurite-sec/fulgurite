@@ -1412,9 +1412,13 @@ impl qobject::AppController {
                     .set_error_banner(QString::from(message.as_str()));
                 self.as_mut()
                     .set_status_text(QString::from(message.as_str()));
-                push_console("err", message);
+                push_console("err", &message);
                 self.as_mut().console_updated();
                 if self.rust().smoke_test {
+                    eprintln!("fulgurite: smoke-test error: {message}");
+                    hub()
+                        .smoke_test_failed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                     self.as_mut().smoke_test_finished();
                 }
             }

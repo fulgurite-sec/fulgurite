@@ -267,21 +267,22 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $base = ($env:VERSION -split '-')[0]
-          $name = "fulgurite-$($env:VERSION)-$($env:TARGET)"
-          $distDir = Join-Path "dist" $name
-          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-          Copy-Item "gui\target\$($env:TARGET)\release\fulgurite.exe" $distDir
-          Copy-Item LICENSE, NOTICE, README.md $distDir
+          $stageDir = Join-Path $env:RUNNER_TEMP "fulgurite-stage"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Copy-Item "gui\target\$($env:TARGET)\release\fulgurite.exe" $stageDir
+          Copy-Item LICENSE, NOTICE, README.md $stageDir
           & (Join-Path $env:QT_ROOT_DIR "bin\windeployqt.exe") --release --qmldir gui/qml `
-            --no-translations --no-compiler-runtime (Join-Path $distDir "fulgurite.exe")
+            --no-translations --no-compiler-runtime (Join-Path $stageDir "fulgurite.exe")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $qoffDst = Join-Path $distDir "platforms\qoffscreen.dll"
+          $qoffDst = Join-Path $stageDir "platforms\qoffscreen.dll"
           $qoffSrc = Join-Path $env:QT_ROOT_DIR "plugins\platforms\qoffscreen.dll"
           if (-not (Test-Path $qoffDst) -and (Test-Path $qoffSrc)) {
-            New-Item -ItemType Directory -Force -Path (Join-Path $distDir "platforms") | Out-Null
+            New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "platforms") | Out-Null
             Copy-Item $qoffSrc $qoffDst
           }
-          # Verify bundled executable with Qt SDK environment variables and PATH entries cleared.
+          # Clear Qt SDK environment variables and PATH entries before verifying.
           $qtNorm = ($env:QT_ROOT_DIR -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
           $cleanParts = ($env:PATH -split ';') | Where-Object {
             $p = ($_ -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
@@ -289,22 +290,81 @@ jobs:
           }
           $env:PATH = $cleanParts -join ';'
           Remove-Item Env:QT_ROOT_DIR, Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -ErrorAction SilentlyContinue
-          $exe = Join-Path $distDir "fulgurite.exe"
-          $guiVer = (& $exe --version).Trim()
+          $exe = Join-Path $stageDir "fulgurite.exe"
+          $guiVer = (& $exe --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output $guiVer
           if ($guiVer -ne "fulgurite $base") {
             throw "expected 'fulgurite $base', got '$guiVer'"
           }
+          $helpOut = (& $exe --help | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($helpOut -notmatch "Usage: fulgurite") {
+            throw "unexpected --help output: $helpOut"
+          }
           $env:QT_QPA_PLATFORM = "offscreen"
           & $exe --smoke-test $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location dist
-          7z a -tzip "$name.zip" $name | Out-Null
+          & $exe --smoke-test (Join-Path $env:RUNNER_TEMP "does-not-exist.exe")
+          if ($LASTEXITCODE -eq 0) {
+            throw "expected non-zero exit code for missing binary in --smoke-test"
+          }
+          # Build self-contained Windows .msi installer via WiX v5.
+          dotnet tool install --global wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Remove-Item -Recurse -Force $name
-          Get-ChildItem
-          Pop-Location
+          $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $env:PATH = "$dotnetTools;$env:PATH"
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $licenseRtf = Join-Path $env:RUNNER_TEMP "LICENSE.rtf"
+          $rawLic = Get-Content -Raw "LICENSE"
+          $escapedLic = $rawLic.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}').Replace("`r`n", "`n").Replace("`n", "\par`r`n")
+          [System.IO.File]::WriteAllText($licenseRtf, "{\rtf1\ansi\deff0{\fonttbl{\f0 Consolas;}}\fs18`r`n$escapedLic`r`n}", [System.Text.Encoding]::ASCII)
+          $msiPath = (Resolve-Path "dist").Path | ForEach-Object { Join-Path $_ "fulgurite-$($env:VERSION)-x86_64.msi" }
+          wix build -arch x64 -ext WixToolset.UI.wixext `
+            -d "Version=$base" `
+            -d "StageDir=$stageDir" `
+            -d "IconPath=$env:FULGURITE_WIN_ICON" `
+            -d "LicenseRtf=$licenseRtf" `
+            tools/release/fulgurite.wxs `
+            -o $msiPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # End-to-end MSI install, launch verification, and clean uninstall.
+          $installLog = Join-Path $env:RUNNER_TEMP "msi-install.log"
+          $inst = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/i', "`"$msiPath`"", '/qn', '/l*v', "`"$installLog`""
+          if ($inst.ExitCode -ne 0) {
+            Get-Content $installLog -Tail 80
+            throw "msiexec /i failed with exit code $($inst.ExitCode)"
+          }
+          $installedExe = "C:\Program Files\Fulgurite\fulgurite.exe"
+          $startShortcut = "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Fulgurite.lnk"
+          $desktopShortcut = "C:\Users\Public\Desktop\Fulgurite.lnk"
+          foreach ($p in @($installedExe, $startShortcut, $desktopShortcut)) {
+            if (-not (Test-Path $p)) { throw "missing expected installed path: $p" }
+          }
+          $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          if ($machinePath -notlike '*C:\Program Files\Fulgurite*') {
+            throw "machine PATH missing C:\Program Files\Fulgurite: $machinePath"
+          }
+          $msiVer = (& $installedExe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $msiVer -ne "fulgurite $base") {
+            throw "installed MSI --version failed: exit=$LASTEXITCODE out='$msiVer'"
+          }
+          & $installedExe --smoke-test $installedExe
+          if ($LASTEXITCODE -ne 0) {
+            throw "installed MSI --smoke-test failed with exit code $LASTEXITCODE"
+          }
+          $uninstallLog = Join-Path $env:RUNNER_TEMP "msi-uninstall.log"
+          $uninst = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/x', "`"$msiPath`"", '/qn', '/l*v', "`"$uninstallLog`""
+          if ($uninst.ExitCode -ne 0) {
+            Get-Content $uninstallLog -Tail 80
+            throw "msiexec /x failed with exit code $($uninst.ExitCode)"
+          }
+          if (Test-Path $installedExe) {
+            throw "installed executable remained after uninstall: $installedExe"
+          }
+          Remove-Item -Recurse -Force $stageDir
+          Get-ChildItem dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
@@ -345,14 +405,14 @@ jobs:
       - name: Sign every release file and SHA256SUMS
         run: |
           cd dist || exit 1
-          for f in *.tar.gz *.zip *.deb *.rpm SHA256SUMS; do
+          for f in *.tar.gz *.msi *.deb *.rpm SHA256SUMS; do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
           done
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/*.tar.gz
-            dist/*.zip
+            dist/*.msi
             dist/*.deb
             dist/*.rpm
       - name: Release notes from CHANGELOG.md
