@@ -1,0 +1,67 @@
+<!-- SPDX-FileCopyrightText: 2026 MD Naved Raja Khan -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Fulgurite"
+           Manufacturer="MD Naved Raja Khan"
+           Version="$(var.Version)"
+           UpgradeCode="A7E3C4B8-9F12-4D56-8C31-2E6B4F901D5A"
+           Scope="perMachine"
+           InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Fulgurite is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="FulguriteIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="FulguriteIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/fulgurite-sec/fulgurite" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <ui:WixUI Id="WixUI_InstallDir" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Fulgurite" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature" Title="Fulgurite" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentGroupRef Id="BundledRuntime" />
+    </Feature>
+
+    <Component Id="MainExecutable"
+               Directory="INSTALLFOLDER"
+               Guid="B3D1E8A2-4C75-4F90-9A12-6E8F1C3B5D7E">
+      <File Id="FulguriteExe" Source="$(var.StageDir)\fulgurite.exe" KeyPath="yes">
+        <Shortcut Id="StartMenuShortcut"
+                  Directory="ProgramMenuFolder"
+                  Name="Fulgurite"
+                  Description="Fulgurite — Evidence-backed binary analysis workbench"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="FulguriteIcon"
+                  Advertise="yes" />
+        <Shortcut Id="DesktopShortcut"
+                  Directory="DesktopFolder"
+                  Name="Fulgurite"
+                  Description="Fulgurite — Evidence-backed binary analysis workbench"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="FulguriteIcon"
+                  Advertise="yes" />
+      </File>
+      <Environment Id="FulguritePath"
+                   Name="PATH"
+                   Value="[INSTALLFOLDER]"
+                   Permanent="no"
+                   Part="last"
+                   Action="set"
+                   System="yes" />
+    </Component>
+
+    <ComponentGroup Id="BundledRuntime" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**">
+        <Exclude Files="$(var.StageDir)\fulgurite.exe" />
+      </Files>
+    </ComponentGroup>
+  </Package>
+</Wix>

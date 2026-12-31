@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.3.2 (2026-12-31)
+
+Windows `.msi` system installer and Windows desktop polish release:
+
+- **Windows `.msi` installer (`tools/release/fulgurite.wxs`, `.github/workflows/release.yml`):**
+  replaced the portable Windows `.zip` with a self-contained WiX v5 `.msi` installer
+  (`fulgurite-0.3.2-x86_64.msi`) that installs `fulgurite.exe` and its bundled Qt 6.8
+  runtime into `C:\Program Files\Fulgurite`, creates Start Menu and Desktop shortcuts with
+  the Fulgurite logo, adds the install directory to system `PATH`, supports in-place
+  `MajorUpgrade`, and is verified end-to-end in CI (`msiexec /i` → run → `msiexec /x`).
+- **Windows GUI subsystem (`gui/src/main.rs`):** switched `fulgurite.exe` to PE Subsystem
+  `WINDOWS` (`windows_subsystem = "windows"`) so double-clicking from Start Menu or Explorer
+  no longer spawns a background console window, while attaching to the parent console on
+  CLI flags (`--version`, `--help`, `--smoke-test`) so terminal and piped output keep
+  working.
+- **CLI ergonomics & CI smoke-test exit codes (`gui/src/main.rs`, `gui/src/hub.rs`, `gui/src/controller.rs`):**
+  added `-h` / `--help` usage output before Qt initialization, and made `--smoke-test` log
+  binary load errors to stderr and exit non-zero (`1`) on missing or invalid inputs.
+- **Windows window title & config/data paths (`gui/qml/Main.qml`, `gui/src/diagnostics.rs`, `crates/fg-store/src/user_layer.rs`, `crates/fg-theme/src/store.rs`):**
+  removed the duplicate `Fulgurite - <name> - Fulgurite` title prefix on Windows, preferred
+  `%APPDATA%` / `%LOCALAPPDATA%` ahead of `HOME` on Windows (when Git Bash/MSYS2 sets
+  `HOME`), and stopped serializing the legacy global `diagnostics_opt_in` flag now that
+  opt-in is stored per project in `diagnostics_opted_in_projects`.
+
 ## 0.3.1 (2026-12-31)
 
 Desktop GUI performance, interaction, and layout polish patch release:

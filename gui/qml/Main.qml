@@ -15,7 +15,7 @@ ApplicationWindow {
     minimumWidth: 1024
     minimumHeight: 640
     title: app.hasBinary
-           ? (Qt.platform.os === "linux" ? app.binaryName : ("Fulgurite — " + app.binaryName))
+           ? (Qt.platform.os === "osx" ? ("Fulgurite — " + app.binaryName) : app.binaryName)
            : "Fulgurite"
     color: themeBridge.bgCanvas
 
