@@ -367,6 +367,11 @@ jobs:
             throw "installed executable remained after uninstall: $installedExe"
           }
           Remove-Item -Recurse -Force $stageDir
+          Remove-Item "dist\*.wixpdb" -Force -ErrorAction SilentlyContinue
+          $distFiles = @(Get-ChildItem dist)
+          if ($distFiles.Count -ne 1) {
+            throw "expected exactly 1 file in dist/, found $($distFiles.Count): $($distFiles.Name -join ', ')"
+          }
           Get-ChildItem dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
