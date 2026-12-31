@@ -598,7 +598,6 @@ Rectangle {
                 id: graphWheel
                 target: null
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                acceptedModifiers: Qt.NoModifier | Qt.ControlModifier | Qt.ShiftModifier
                 onWheel: function(event) {
                     if ((event.modifiers & Qt.ControlModifier) !== 0) {
                         var dz = event.angleDelta.y !== 0 ? event.angleDelta.y : (event.pixelDelta.y * 2.0)

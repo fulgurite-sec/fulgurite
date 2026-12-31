@@ -2,13 +2,16 @@ cff-version: 1.2.0
 message: "If you use or refer to this software, please cite it as below."
 title: "Fulgurite: a disassembler whose guesses are visible, explainable and reversible"
 type: software
-version: "0.3.0"
-date-released: 2026-12-30
+version: "0.3.1"
+date-released: 2026-12-31
 doi: "10.5281/zenodo.25066194"
 identifiers:
   - type: doi
     value: "10.5281/zenodo.25066194"
     description: "All versions of Fulgurite (concept DOI)"
+  - type: doi
+    value: "10.5281/zenodo.25819177"
+    description: "Fulgurite 0.3.0"
   - type: doi
     value: "10.5281/zenodo.25697991"
     description: "Fulgurite 0.2.0"

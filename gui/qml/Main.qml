@@ -14,7 +14,9 @@ ApplicationWindow {
     height: 920
     minimumWidth: 1024
     minimumHeight: 640
-    title: app.hasBinary ? ("Fulgurite — " + app.binaryName) : "Fulgurite"
+    title: app.hasBinary
+           ? (Qt.platform.os === "linux" ? app.binaryName : ("Fulgurite — " + app.binaryName))
+           : "Fulgurite"
     color: themeBridge.bgCanvas
 
     Component.onCompleted: Theme.fontMono = app.monoFontFamily
@@ -326,7 +328,7 @@ ApplicationWindow {
         onActivated: settingsDialog.openSettings()
     }
     Shortcut {
-        sequence: StandardKey.ZoomIn
+        sequences: [StandardKey.ZoomIn, "Ctrl+="]
         enabled: app.hasBinary && !root.textInputFocused
         onActivated: {
             if (root.activeView === "graph") {
@@ -337,18 +339,7 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        sequence: "Ctrl+="
-        enabled: app.hasBinary && !root.textInputFocused
-        onActivated: {
-            if (root.activeView === "graph") {
-                cfgGraphView.zoomBy(1.15, cfgGraphView.width * 0.5, cfgGraphView.height * 0.5)
-            } else if (root.activeView === "workbench") {
-                Theme.zoomWorkbenchBy(1.12)
-            }
-        }
-    }
-    Shortcut {
-        sequence: StandardKey.ZoomOut
+        sequences: [StandardKey.ZoomOut]
         enabled: app.hasBinary && !root.textInputFocused
         onActivated: {
             if (root.activeView === "graph") {
@@ -615,14 +606,6 @@ ApplicationWindow {
                 Rectangle {
                     anchors.fill: parent
                     color: themeBridge.bgCanvas
-
-    Component.onCompleted: Theme.fontMono = app.monoFontFamily
-
-    Binding {
-        target: Theme
-        property: "fontMono"
-        value: app.monoFontFamily
-    }
                     visible: !app.hasBinary
 
                     ColumnLayout {
@@ -1280,6 +1263,8 @@ ApplicationWindow {
                 spacing: 12
 
                 RowLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     spacing: 6
                     Rectangle {
                         width: 7
@@ -1288,15 +1273,15 @@ ApplicationWindow {
                         color: app.isAnalyzing ? themeBridge.accent : (app.hasBinary ? themeBridge.confCertain : themeBridge.textMuted)
                     }
                     Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: app.statusText
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fontSizeSm
                         color: themeBridge.textSecondary
-                        elide: Text.ElideRight
+                        elide: Text.ElideMiddle
                     }
                 }
-
-                Item { Layout.fillWidth: true }
 
                 Text {
                     visible: root.activeView === "workbench" && Math.abs(Theme.workbenchZoom - 1.0) > 0.005

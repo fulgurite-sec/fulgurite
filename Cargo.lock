@@ -44,7 +44,7 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fg-analysis"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fg-arch-arm64",
  "fg-arch-x86",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "fg-arch-arm64"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fg-core",
  "fg-ir",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "fg-arch-x86"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fg-core",
  "fg-ir",
@@ -75,14 +75,14 @@ dependencies = [
 
 [[package]]
 name = "fg-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "fg-facts"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fg-core",
  "serde",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "fg-ir"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fg-core",
  "serde",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "fg-loader"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fg-core",
  "serde",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "fg-service"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fg-analysis",
  "fg-arch-arm64",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "fg-store"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fg-core",
  "fg-facts",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "fg-theme"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fg-service",
  "serde_json",

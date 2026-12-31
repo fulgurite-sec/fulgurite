@@ -38,21 +38,57 @@ Popup {
     TextMetrics { id: monoProbeC; font.pixelSize: 16; text: "0123456789" }
 
     function refreshMonospaceFonts() {
-        var all = Qt.fontFamilies()
         var found = []
         var seen = {}
-        for (var i = 0; i < all.length; i++) {
-            var fam = all[i]
-            if (!fam || seen[fam]) continue
-            monoProbeA.font.family = fam
-            monoProbeB.font.family = fam
-            monoProbeC.font.family = fam
-            var wa = monoProbeA.advanceWidth
-            var wb = monoProbeB.advanceWidth
-            var wc = monoProbeC.advanceWidth
-            if (wa > 10 && Math.abs(wa - wb) < 0.5 && Math.abs(wa - wc) < 0.5) {
-                seen[fam] = true
-                found.push(fam)
+        var nativeJson = controller.listSystemMonoFonts()
+        if (nativeJson && nativeJson.length > 0) {
+            try {
+                var parsed = JSON.parse(nativeJson)
+                if (Array.isArray(parsed)) {
+                    for (var n = 0; n < parsed.length; n++) {
+                        var nf = parsed[n]
+                        if (nf && !seen[nf]) {
+                            seen[nf] = true
+                            found.push(nf)
+                        }
+                    }
+                }
+            } catch (e) {
+                found = []
+                seen = {}
+            }
+        }
+        if (found.length === 0) {
+            var hints = [
+                "mono", "code", "console", "consolas", "courier", "menlo", "monaco",
+                "hack", "iosevka", "terminus", "inconsolata", "cascadia", "jetbrains",
+                "fira", "nerd", "meslo", "victor", "fantasque", "hermit", "fixed",
+                "profont", "agave", "anonymous", "andale", "lucida", "ocr", "pragmata",
+                "recursive", "input"
+            ]
+            var all = Qt.fontFamilies()
+            for (var i = 0; i < all.length; i++) {
+                var fam = all[i]
+                if (!fam || seen[fam]) continue
+                var lower = fam.toLowerCase()
+                var maybeMono = false
+                for (var h = 0; h < hints.length; h++) {
+                    if (lower.indexOf(hints[h]) !== -1) {
+                        maybeMono = true
+                        break
+                    }
+                }
+                if (!maybeMono) continue
+                monoProbeA.font.family = fam
+                monoProbeB.font.family = fam
+                monoProbeC.font.family = fam
+                var wa = monoProbeA.advanceWidth
+                var wb = monoProbeB.advanceWidth
+                var wc = monoProbeC.advanceWidth
+                if (wa > 10 && Math.abs(wa - wb) < 0.5 && Math.abs(wa - wc) < 0.5) {
+                    seen[fam] = true
+                    found.push(fam)
+                }
             }
         }
         var current = controller.monoFontFamily
@@ -67,6 +103,12 @@ Popup {
             return a.toLowerCase().localeCompare(b.toLowerCase())
         })
         dlg.installedMonoFonts = found
+    }
+
+    onActiveSectionChanged: {
+        if (dlg.activeSection === "defaults" && dlg.installedMonoFonts.length === 0) {
+            dlg.refreshMonospaceFonts()
+        }
     }
 
     function filteredMonoFonts() {
@@ -90,7 +132,7 @@ Popup {
         dlg.draftDiagOptIn = controller.diagnosticsOptIn
         dlg.draftDiagSuppressed = controller.diagnosticsSuppressed
         dlg.draftDiagEndpoint = controller.diagnosticsEndpointValue
-        if (dlg.installedMonoFonts.length === 0) {
+        if (dlg.activeSection === "defaults" && dlg.installedMonoFonts.length === 0) {
             dlg.refreshMonospaceFonts()
         }
         dlg.open()
@@ -594,6 +636,7 @@ Popup {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        cacheBuffer: 60
                         boundsBehavior: Flickable.StopAtBounds
                         model: dlg.filteredMonoFonts()
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }

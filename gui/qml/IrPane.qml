@@ -389,6 +389,8 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        clip: true
                         text: irRow.richText
                         textFormat: Text.RichText
                         font.family: Theme.fontMono
@@ -398,6 +400,7 @@ Rectangle {
 
                     Text {
                         visible: irRow.originVaHex.length > 0 && irRow.rowKind === "inst"
+                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                         text: irRow.originVaHex
                         font.family: Theme.fontMono
                         font.pixelSize: Math.max(8, Math.round(10 * Theme.workbenchZoom))
